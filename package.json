@@ -1,0 +1,71 @@
+{
+  "name": "qso-relay",
+  "productName": "QSO Relay",
+  "version": "1.7.0",
+  "description": "Automatic logger for JTDX and WSJT-X with transverter and satellite correction",
+  "author": "GI8RPM",
+  "license": "MIT",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/engine.test.js",
+    "dist": "electron-builder --win nsis --x64 --publish never && node scripts/release-files.js"
+  },
+  "devDependencies": {
+    "@fontsource/barlow": "^6.0.1",
+    "@fontsource/barlow-semi-condensed": "^6.0.1",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "topojson-client": "^3.1.0",
+    "world-atlas": "^2.0.2"
+  },
+  "build": {
+    "appId": "com.qsorelay.app",
+    "productName": "QSO Relay",
+    "copyright": "Made by GI8RPM",
+    "electronLanguages": [
+      "en-US",
+      "en-GB"
+    ],
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "ui/**/*",
+      "package.json",
+      "LICENSE.txt"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "differentialPackage": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "shortcutName": "QSO Relay",
+      "uninstallDisplayName": "QSO Relay",
+      "deleteAppDataOnUninstall": false,
+      "runAfterFinish": true,
+      "include": "build/installer.nsh",
+      "artifactName": "QSO-Relay-Setup.${ext}"
+    },
+    "publish": null
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  },
+  "updateRepo": "gi8rpm/QSO-Relay"
+}

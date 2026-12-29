@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+<title>QSO Relay</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header id="path"></header>
+<nav id="tabs" role="tablist" aria-label="Sections"></nav>
+<div id="update" role="status" hidden></div>
+<main id="view"></main>
+<div id="toasts" role="status" aria-live="polite"></div>
+<script src="dom.js"></script>
+<script src="filters.js"></script>
+<script src="dxcc-data.js"></script>
+<script src="dxcc.js"></script>
+<script src="merge.js"></script>
+<script src="land.js"></script>
+<script src="app.js"></script>
+<script src="stats.js"></script>
+</body>
+</html>

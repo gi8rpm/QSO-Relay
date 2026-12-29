@@ -1,0 +1,5 @@
+QSO Relay, made by GI8RPM
+Provided as is, without warranty of any kind. You may use, copy, change and share it freely.
+
+Fonts: Barlow, SIL Open Font License 1.1 (see resources). Map outlines: Natural Earth, public domain.
+DXCC entity list: k0swe/dxcc-json, Apache License 2.0. Callsign prefixes: Country Files by Jim Reisert AD1C, MIT licence. Both licences are in the ui folder.
