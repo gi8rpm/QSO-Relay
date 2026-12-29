@@ -276,10 +276,11 @@ test('a failed or refused download leaves the old copy alone', async (t) => {
   assert.equal((await r.e.downloadBook()).needKey, true);
   r.e.saveService('qrz', { enabled: false, values: { key: 'k' } });
   assert.equal((await r.e.downloadBook()).count, 300);
+  const again = () => r.e.downloadBook({ everything: true });
   mode = 'refused'; assert.match((await r.e.downloadBook()).error, /invalid api key/);
-  mode = 'dies'; assert.match((await r.e.downloadBook()).error, /502.*Nothing was changed/);
-  mode = 'empty'; assert.match((await r.e.downloadBook()).error, /no QSOs/);
-  mode = 'ok'; const p = r.e.downloadBook(); r.e.stopBook(); assert.match((await p).error, /stopped/);
+  mode = 'dies'; assert.match((await again()).error, /502.*Nothing was changed/);
+  mode = 'empty'; assert.match((await again()).error, /no QSOs/);
+  mode = 'ok'; const p = again(); r.e.stopBook(); assert.match((await p).error, /stopped/);
   assert.equal(r.e.book.qsos.length, 300);
 });
 
@@ -687,4 +688,69 @@ test('Test login tries what is typed and saves nothing', async (t) => {
   assert.match(await go({ user: 'GI8RPM', ham: 'bad' }), /^true QRZ.* \| false HamQTH: did not accept the API key\.$/);
   assert.equal(JSON.stringify(r.e.settings), before);
   r.e.fetchFn = () => Promise.reject(new TypeError('fetch failed')); assert.match(await go({ user: 'GI8RPM' }), /could not reach QRZ/);
+});
+
+// A QRZ logbook that can be changed between downloads. Answers the way QRZ documents: COUNT is the total that matches.
+function liveBook() {
+  const b = { recs: new Map(), asks: [], sent: 0, odd: null };
+  const day = (n = 0) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
+  b.put = (id, x = {}) => b.recs.set(id, { id, ok: false, call: `DL${id}A`, lotw: '', ...b.recs.get(id), mod: day(), ...x });
+  for (let i = 1; i <= 1000; i++) b.put(i, { mod: day(30), ok: i % 4 === 0 });
+  b.reply = (c) => {
+    const opt = new URLSearchParams(c.body).get('OPTION'); b.asks.push(opt);
+    if (b.odd) { const x = b.odd(opt); if (x) return x; }
+    const o = Object.fromEntries(opt.split(',').map((x) => [x.slice(0, x.indexOf(':')), x.slice(x.indexOf(':') + 1)]));
+    const l = [...b.recs.values()].filter((q) => q.id >= Number(o.AFTERLOGID || 0) && (!o.MODSINCE || q.mod >= o.MODSINCE) && (o.STATUS !== 'CONFIRMED' || q.ok)).sort((x, y) => x.id - y.id);
+    if (!l.length) return [200, 'RESULT=FAIL&COUNT=0'];
+    if (o.TYPE === 'LOGIDS') return [200, `RESULT=OK&COUNT=${l.length}&LOGIDS=${l.map((q) => q.id).join(',')}`];
+    const page = l.slice(0, o.MAX === undefined ? undefined : Number(o.MAX)); b.sent += page.length;
+    const g = (k, v) => (v ? `&lt;${k}:${v.length}&gt;${v}` : '');
+    return [200, `RESULT=OK&COUNT=${l.length}${page.length ? `&ADIF=${page.map((q) => `${g('call', q.call)}${g('qso_date', '20260101')}${g('time_on', '1200')}${g('band', '20m')}${g('mode', 'FT8')}${g('gridsquare', 'JN48')}${g('lotw_qsl_rcvd', q.lotw)}${g('app_qrzlog_status', q.ok ? 'C' : 'N')}${g('app_qrzlog_logid', String(q.id))}&lt;eor&gt;`).join('')}` : ''}`];
+  };
+  return b;
+}
+test('a second QRZ download fetches only the changes', async (t) => {
+  const b = liveBook();
+  const r = await rig(t, { services: { qrz: { key: 'k' } }, handlers: { '/qrz': b.reply } });
+  const go = async (o) => { b.asks = []; b.sent = 0; return r.e.downloadBook(o); };
+  const same = () => { const mine = r.e.book.qsos.map((q) => [q.id, q.call, !!q.ok]); assert.deepEqual(mine, [...b.recs.values()].sort((x, y) => x.id - y.id).map((q) => [q.id, q.call, q.ok || q.lotw === 'Y'])); };
+  assert.deepEqual(await go(), { count: 1000 }); assert.equal(b.sent, 1000); same();
+  // nothing new: three short questions
+  assert.deepEqual(await go(), { count: 1000, added: 0, changed: 0, removed: 0 }); assert.equal(b.sent, 0); assert.equal(b.asks.length, 3); assert.match(b.asks[0], /^MODSINCE:\d{4}-\d\d-\d\d,MAX:250,AFTERLOGID:0$/);
+  // new and edited
+  b.put(1001); b.put(1002, { ok: true }); b.put(5, { call: 'DL5B' });
+  assert.deepEqual(await go(), { count: 1002, added: 2, changed: 1, removed: 0 }); assert.equal(b.sent, 3); same();
+  // deleted on the QRZ website
+  b.recs.delete(7); b.recs.delete(8);
+  assert.deepEqual(await go(), { count: 1000, added: 0, changed: 0, removed: 2 }); assert.ok(b.sent <= 3); same();
+  // confirmed by the other station, without QRZ calling it a change
+  b.recs.get(9).ok = true;
+  assert.deepEqual(await go(), { count: 1000, added: 0, changed: 1, removed: 0 }); same();
+  assert.deepEqual(await go(), { count: 1000, added: 0, changed: 0, removed: 0 }); assert.equal(b.asks.length, 3);
+  // an old QSO that QRZ does not report as changed: found by the totals, so everything is fetched
+  b.put(2000, { mod: '2020-01-01' }); assert.deepEqual(await go(), { count: 1001 }); same();
+  // survives a restart
+  const e2 = r.mk(); e2.load(); assert.equal(e2.book.qsos.length, 1001); assert.equal(e2.book.from, r.e.book.from); assert.ok(!JSON.stringify(e2.book).includes('"k"'));
+  // QRZ not taking the filter, or giving no totals: the whole log, never a wrong one
+  b.odd = (o) => (/MODSINCE/.test(o) ? [200, 'RESULT=FAIL&REASON=unknown option'] : null); assert.deepEqual(await go(), { count: 1001 });
+  b.odd = (o) => (/MAX:0/.test(o) ? [200, 'RESULT=OK'] : null); assert.deepEqual(await go(), { count: 1001 }); same();
+  // trouble part way leaves the copy alone
+  const was = r.e.book;
+  b.odd = (o) => (/MAX:0/.test(o) ? [502, ''] : null); assert.match((await go()).error, /502.*Nothing was changed/); assert.equal(r.e.book, was);
+  b.odd = () => [200, 'RESULT=AUTH&REASON=invalid api key']; assert.match((await go()).error, /invalid api key/); assert.equal(r.e.book, was);
+  b.odd = null;
+  assert.deepEqual(await go({ everything: true }), { count: 1001 }); assert.equal(b.sent, 1001);
+  // another logbook's key starts again
+  r.e.saveService('qrz', { enabled: true, values: { key: 'other' } }); assert.deepEqual(await go(), { count: 1001 }); assert.equal(b.sent, 1001);
+});
+test('QRZ totals that never match ours do not cause a full download each time', async (t) => {
+  const b = liveBook();
+  const r = await rig(t, { services: { qrz: { key: 'k' } }, handlers: { '/qrz': b.reply } });
+  for (let i = 1; i <= 40; i++) b.recs.get(i).lotw = 'Y';
+  // it counts LoTW as well, and three QSOs that it never sends
+  b.odd = (o) => (o === 'STATUS:CONFIRMED,MAX:0' ? [200, 'RESULT=OK&COUNT=280'] : o === 'MAX:0' ? [200, `RESULT=OK&COUNT=${b.recs.size + 3}`] : null);
+  for (let i = 0; i < 3; i++) await r.e.downloadBook();
+  b.asks = []; b.sent = 0;
+  assert.equal((await r.e.downloadBook()).changed, 0); assert.deepEqual([b.asks.length, b.sent], [3, 0]);
+  b.put(1001); assert.equal((await r.e.downloadBook()).added, 1);
 });

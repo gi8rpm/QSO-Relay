@@ -632,28 +632,40 @@ class Engine extends EventEmitter {
     this.saveSettingsFile();
   }
   // ---- QRZ logbook for the map ----
-  async downloadBook() {
+  // Fetches only what changed since last time where that is possible. everything: start again from nothing.
+  async downloadBook({ everything = false } = {}) {
     if (this.bookJob) return { error: 'A download is already running.' };
     const key = this.plainCfg('qrz').key;
     if (!key) return { error: 'Add your QRZ logbook API key first.', needKey: true };
-    const job = { stop: false };
+    const job = { stop: false, gone: new Set() };
     this.bookJob = job;
     this.emit('book-progress', 0);
     try {
       const c = this.ctx();
-      const r = await qrzbook.download({ fetch: this.fetchFn, url: c.url('qrz'), key, userAgent: c.userAgent, waitMs: 300 * this.gapScale, retryMs: 3000 * this.gapScale,
-        cancelled: () => job.stop, onPage: (n) => this.emit('book-progress', n) });
+      const at = Date.now();
+      const from = crypto.createHash('sha256').update(key).digest('hex').slice(0, 12); // which logbook this is, without keeping the key
+      const o = { fetch: this.fetchFn, url: c.url('qrz'), key, userAgent: c.userAgent, waitMs: 300 * this.gapScale, retryMs: 3000 * this.gapScale, cancelled: () => job.stop, onPage: (n) => this.emit('book-progress', n) };
+      const old = this.book;
+      let r = { full: 'first download' };
+      if (!everything && old.v === 2 && old.at && old.qsos.length && (!old.from || old.from === from)) r = await qrzbook.update(o, old);
+      const whole = !!r.full;
+      const { total } = r;
+      if (whole) r = await qrzbook.download(o);
       if (r.error) return r;
-      this.book = { v: 2, at: Date.now(), qsos: r.qsos };
+      // Everything is here now, so a total that still differs is QRZ's way of counting. Remember by how much.
+      if (whole && total) r.gap = total - r.qsos.length;
+      const qsos = r.qsos.filter((q) => !job.gone.has(String(q.id)));
+      this.book = { v: 2, at, from, gap: r.gap, okGap: r.okGap, qsos };
       this.bookById = null;
       atomicWrite(this.bookFile, JSON.stringify(this.book));
       this.queueTxt(0);
       this.emit('book', this.book);
-      return { count: r.qsos.length };
+      return whole ? { count: qsos.length } : { count: qsos.length, added: r.added, changed: r.changed, removed: r.removed };
     } catch (e) { return { error: `The download could not be saved: ${e.message}` }; } finally { this.bookJob = null; }
   }
   // The old record was replaced on QRZ, so the downloaded copy of it must go too.
   dropFromBook(logid) {
+    if (this.bookJob) this.bookJob.gone.add(String(logid));
     const left = this.book.qsos.filter((b) => String(b.id) !== String(logid));
     if (left.length === this.book.qsos.length) return;
     this.book.qsos = left;

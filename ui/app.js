@@ -205,7 +205,7 @@ function drawUpload() {
   refresh();
   host.replaceChildren(el('div', { class: 'panel stack' }, el('h3', {}, `Upload ${p.total === 1 ? 'this QSO' : `these ${n(p.total)} QSOs`}`),
     el('p', { class: 'soft' }, 'This sends the QSOs listed below, so choose a filter first if you only want some of them. Any that a logbook already has from this program are left out.'),
-    p.stale && el('div', { class: 'fix' }, el('p', {}, 'Your QRZ download is from an older version and does not say which callsign and locator you used. Download it again before uploading.'), el('button', { class: 'btn main', type: 'button', onclick: getBook }, 'Download from QRZ')),
+    p.stale && el('div', { class: 'fix' }, el('p', {}, 'Your QRZ download is from an older version and does not say which callsign and locator you used. Download it again before uploading.'), el('button', { class: 'btn main', type: 'button', onclick: () => getBook() }, 'Download from QRZ')),
     p.stations.length > 1 && el('div', { class: 'narrow' }, field('QSOs made as', el('select', { onchange: (e) => { upStation = e.target.value; planUpload(0); } }, options(p.stations.map(([c, k]) => [c, `${c || 'Callsign not known'} (${n(k)})`]), p.station)), 'One callsign at a time, because each logbook account belongs to one callsign.')),
     p.if70 > 0 && el('p', { class: 'warn' }, `${n(p.if70)} of these ${p.if70 === 1 ? 'is' : 'are'} logged as 70cm with no satellite. If ${p.if70 === 1 ? 'it was' : 'they were'} really made through your transverter, correct ${p.if70 === 1 ? 'it' : 'them'} before uploading.`),
     ready.length ? el('div', { class: 'uplist' }, ready.map(([id, s]) => el('label', { class: 'check' }, el('input', { type: 'checkbox', 'data-up': id, checked: ticked(id), disabled: !s.todo, onchange: (e) => { upPick[id] = e.target.checked; refresh(); } }),
@@ -299,7 +299,7 @@ function drawPanel() {
 }
 function drawGet() {
   const host = $('#getlog');
-  if (host) host.replaceChildren(progress === null ? el('button', { class: 'btn', onclick: getBook }, 'Download from QRZ') : el('button', { class: 'btn', onclick: () => call('stopBook') }, `Stop download (${progress.toLocaleString('en-GB')})`));
+  if (host) host.replaceChildren(progress === null ? el('button', { class: 'btn', onclick: () => getBook() }, 'Download from QRZ') : el('button', { class: 'btn', onclick: () => call('stopBook') }, progress ? `Stop download (${progress.toLocaleString('en-GB')})` : 'Checking QRZ. Stop'));
 }
 // Like QRZ's own log: a clear tag when confirmed, quiet when not.
 function confirmedTag(b) {
@@ -578,6 +578,7 @@ function drawSettings() {
   el('div', { class: 'group' }, el('h3', {}, 'Logging'), el('div', { class: 'grid2', style: 'margin-top:10px' },
     field('QSO time sent', el('select', { name: 'timeOn' }, options([['start', 'When the QSO started'], ['end', 'When the QSO ended'], ['clock', 'Windows clock when the QSO is logged']], s.timeOn)), 'The Windows clock time is converted to UTC, which logbooks expect.'), field('Wait before sending (seconds)', t('holdSeconds'), 'Gives you time to correct a QSO first.')),
     el('p', { class: 'hint', style: 'margin-top:12px' }, `Every QSO you log is also saved to ${S.adiFile}`), S.txtFile && el('p', { class: 'hint' }, `A plain text list of all QSOs, including those from QRZ, is kept in ${S.txtFile}`)),
+  el('div', { class: 'group stack' }, el('h3', {}, 'Copy of your QRZ logbook'), el('p', { class: 'soft' }, 'Download from QRZ only fetches what has changed since last time. If your log here ever looks wrong, fetch all of it again.'), el('button', { class: 'btn', type: 'button', onclick: async (ev) => { const b = ev.target; b.disabled = true; b.textContent = 'Downloading'; await getBook(true); b.disabled = false; b.textContent = 'Download everything again'; } }, 'Download everything again')),
   el('div', { class: 'group' }, el('h3', {}, 'Callsign lookup'), el('p', { class: 'soft' }, 'Names and addresses can come from QRZ.com, HamQTH or both. QRZ is asked first. Your QRZ logbook key is separate and carries on working either way.'),
     el('div', { class: 'grid2 narrow' }, field('QRZ username', t('lookupUser', { autocomplete: 'off' }), 'Your callsign, not your email address.'), field('QRZ password', el('input', { type: 'password', name: 'lookupPass', autocomplete: 'off', placeholder: s.lookupHasPass ? 'Saved. Type to replace it' : '' }), 'Not a 2FA code. QRZ gives programs nowhere to enter one.')),
     el('p', { class: 'hint', style: 'margin-top:12px' }, 'QRZ needs an XML subscription for full details. If it will not accept the right password, try changing it on QRZ to a long one with only letters and numbers. If it still refuses with 2FA on, use HamQTH below, which is free and needs no password here.'),
@@ -677,20 +678,26 @@ function drawMapBar() {
     sats.length ? el('optgroup', { label: 'Satellite' }, options(sats.map((s) => [`s:${s}`, s]), show)) : null,
     bands.length ? el('optgroup', { label: 'Band' }, options(bands.map((b) => [`b:${b}`, b]), show)) : null);
   const n = (v) => v.toLocaleString('en-GB');
-  const when = book.at ? `${n(book.qsos.length)} QSOs downloaded ${new Date(book.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` : 'Your QRZ logbook has not been downloaded yet';
+  const when = book.at ? `${n(book.qsos.length)} QSOs, up to date at ${new Date(book.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` : 'Your QRZ logbook has not been downloaded yet';
   bar.replaceChildren(pick, el('button', { class: 'btn', 'aria-expanded': String(dxOpen), onclick: () => { dxOpen = !dxOpen; if (!dxOpen) entitySel = 0; gridSel = null; drawMapBar(); drawGridInfo(); drawDxList(); paintMap(); } }, `${n(mapSum.dxcc.size)} DXCC worked, ${n(countOk(mapSum.dxcc))} confirmed`),
     el('span', {}, `${n(cells.size)} ${cells.size === 1 ? 'grid' : 'grids'}, ${n(ok)} confirmed`), el('span', { class: 'grow' }),
-    el('span', { class: 'soft', id: 'bookmsg', role: 'status' }, progress === null ? when : `Downloading, ${n(progress)} QSOs so far`),
-    progress === null ? el('button', { class: 'btn main', onclick: getBook }, 'Download from QRZ') : el('button', { class: 'btn', onclick: () => call('stopBook') }, 'Stop'));
+    el('span', { class: 'soft', id: 'bookmsg', role: 'status' }, progress === null ? when : bookBusy(progress)),
+    progress === null ? el('button', { class: 'btn main', onclick: () => getBook() }, 'Download from QRZ') : el('button', { class: 'btn', onclick: () => call('stopBook') }, 'Stop'));
 }
-async function getBook() {
+const bookBusy = (n) => (n ? `Downloading, ${n.toLocaleString('en-GB')} QSOs so far` : book.at ? 'Checking QRZ for changes' : 'Downloading');
+async function getBook(everything) {
+  everything = everything === true;
   progress = 0; drawMapBar(); drawGet();
-  const r = await call('downloadBook');
+  const r = await call('downloadBook', { everything });
   progress = null; drawGet();
   if (r.error) { toast(r.error, r.needKey ? 'info' : 'error'); if (r.needKey) { bookId = 'qrz'; go('books'); return; } } else {
     book = await call('book'); merged = null;
+    const part = (k, t) => (r[k] ? `${r[k].toLocaleString('en-GB')} ${t}` : '');
+    if (r.added !== undefined) toast([r.added || r.changed || r.removed ? `Updated from QRZ: ${[part('added', 'new'), part('changed', 'changed'), part('removed', 'removed')].filter(Boolean).join(', ')}.` : 'Nothing has changed on QRZ since last time.', `${count(r.count)} in all.`].join(' '));
+    else {
     const lost = book.qsos.filter((q) => !q.grids.length).length;
     toast(`${r.count.toLocaleString('en-GB')} QSOs downloaded from QRZ.${lost ? ` ${lost.toLocaleString('en-GB')} have no locator, so they are not on the map.` : ''}`);
+    }
   }
   if (tab === 'stats') drawStats();
   drawFilters(); drawPanel(); drawRows(); drawMapBar(); drawGridInfo(); drawDxList(); paintMap();
@@ -806,7 +813,7 @@ window.relay.on((kind, data) => {
     if (tab === 'setups' && active !== S.settings.activeProfile && draft && draft.id) { const cur = S.settings.profiles.find((p) => p.id === draft.id); if (JSON.stringify(cur) === JSON.stringify(draft)) drawSetups(); }
   } else if (kind === 'qso') { log.set(data.id, data); merged = null; queueRows(); if (S.qso && S.qso.id === data.id) drawQso(); }
   else if (kind === 'removed') { log.delete(data); merged = null; if (selected === data) selected = null; queueRows(); }
-  else if (kind === 'book-progress') { progress = data; const m = $('#bookmsg'); if (m) m.textContent = `Downloading, ${data.toLocaleString('en-GB')} QSOs so far`; drawGet(); }
+  else if (kind === 'book-progress') { progress = data; const m = $('#bookmsg'); if (m) m.textContent = bookBusy(data); drawGet(); }
   else if (kind === 'booksends') { for (const [id, x] of data) { bookSends.set(id, x); const row = merged && merged.byId.get(id); if (row) row.sends = x; } queueRows(); }
   else if (kind === 'book') { book = data; merged = null; queueRows(); }
   else if (kind === 'updates') gotUpdates(data);

@@ -140,7 +140,7 @@ function run() {
     editQso: (id, c, svcs) => engine.editQso(id, c, svcs),
     deleteQso: (id) => engine.deleteQso(id),
     book: () => ({ ...engine.book, running: !!engine.bookJob }),
-    downloadBook: () => engine.downloadBook(),
+    downloadBook: (o) => engine.downloadBook(o),
     stopBook: () => engine.stopBook(),
     openTxt: () => { engine.writeTxt(); return shell.openPath(engine.txtFile); },
     bookSends: () => [...engine.bookSends],
