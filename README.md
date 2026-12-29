@@ -25,10 +25,13 @@ The installer is written to `dist`. To run without installing, use `npm start`.
 - `ui/dxcc.js` and `ui/dxcc-data.js` find the DXCC entity for a callsign and add up the totals for `ui/stats.js`
 - `ui/filters.js` holds the log filters
 - `src/qrzbook.js` downloads the QRZ logbook for the map
+- `src/psk.js` receives live reports from PSK Reporter over its MQTT feed, and `ui/psk.js` shows them on the PSK Reporter tab and in its pop-out
 - `src/listener.js` listens for messages and passes them on to other programs
 - `src/engine.js` keeps the log, the settings and the upload queue, and sorts out what the Upload to logbooks button sends
 - `ui/` is the window. `ui/merge.js` matches your QSOs with the QRZ download and is also used for log.txt
 - `build/installer.nsh` adjusts the installer
+
+Reception reports come from [PSK Reporter](https://pskreporter.info/) by Philip Gladstone, N1DQ, through the [live feed](http://mqtt.pskreporter.info/) by Tom Fanning, M0LTE. The program keeps one connection and asks only for the callsigns being viewed.
 
 Your log is in Documents, in the QSO Relay folder. Settings are in `%APPDATA%\QSO Relay`. Uninstalling keeps both.
 
@@ -37,7 +40,7 @@ Your log is in Documents, in the QSO Relay folder. Settings are in `%APPDATA%\QS
 Installed copies look at the newest release in this repository and offer to update.
 
 1. Open the Actions tab on GitHub, choose Release, then Run workflow.
-2. Type the new version number, such as 1.8.1, and what is new.
+2. Type the new version number, such as 1.9.3, and what is new.
 3. A few minutes later the installer is on the Releases page. Installed copies notice within six hours, or at once with Check now in Settings.
 
 The version must be higher than the last one, and the repository must be public. To publish by hand instead, change the version in `package.json`, run `npm run dist`, make a release tagged `v` plus the version, and attach both `QSO-Relay-Setup.exe` and `latest.yml` from `dist`.

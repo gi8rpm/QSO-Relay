@@ -4,7 +4,7 @@ const MODES = ['FT8', 'FT4', 'FST4', 'Q65', 'JT65', 'JT9', 'JT4', 'MSK144', 'JS8
 const SATMODES = [['SX', '13cm up, 3cm down'], ['VU', '2m up, 70cm down'], ['UV', '70cm up, 2m down'], ['LU', '23cm up, 70cm down'], ['LV', '23cm up, 2m down'], ['UU', '70cm up and down'], ['VV', '2m up and down'], ['A', '2m up, 10m down'], ['HU', '15m up, 70cm down'], ['AU', '10m up, 70cm down'], ['K', '15m up, 10m down'], ['T', '15m up, 2m down']];
 const SHORT = { qrz: 'QRZ', eqsl: 'eQSL', qrzcq: 'QRZCQ', clublog: 'Club Log', lotw: 'LoTW', hrdlog: 'HRDLog', hamqth: 'HamQTH', wavelog: 'Wavelog', qo100dx: 'QO-100 club' };
 const MARK = { sent: ['✓', 'Sent'], dup: ['=', 'Already there, nothing added'], pending: ['…', 'Waiting'], sending: ['…', 'Sending'], failed: ['✕', 'Not accepted'], skipped: ['–', 'Not sent'] };
-const TABS = [['log', 'Log'], ['map', 'Map'], ['stats', 'Stats'], ['setups', 'Satellites and transverters'], ['books', 'Logbooks'], ['settings', 'Settings']];
+const TABS = [['log', 'Log'], ['map', 'Map'], ['psk', 'PSK Reporter'], ['stats', 'Stats'], ['setups', 'Satellites and transverters'], ['books', 'Logbooks'], ['settings', 'Settings']];
 
 let S = null;
 const log = new Map();
@@ -139,10 +139,10 @@ function gotUpdates(u) {
 /* ---- tabs ---- */
 function drawTabs() {
   $('#tabs').replaceChildren(...TABS.map(([id, name]) => el('button', { role: 'tab', 'aria-selected': String(tab === id), onclick: () => go(id) },
-    name, id === 'books' && Object.values(S.services).some((s) => s.enabled && s.paused) ? el('span', { class: 'bad' }, ' (check)') : null)), el('button', { class: 'btn look', onclick: () => call('openLookup', (S.radio && S.radio.dxCall) || '') }, 'Callsign lookup'), el('span', { class: 'credit' }, 'Made by GI8RPM'));
+    id === 'setups' ? ['Satellites', el('span', { class: 'long' }, ' and transverters')] : name, id === 'books' && Object.values(S.services).some((s) => s.enabled && s.paused) ? el('span', { class: 'bad' }, ' (check)') : null)), el('button', { class: 'btn look', onclick: () => call('openLookup', (S.radio && S.radio.dxCall) || '') }, 'Callsign lookup'), el('span', { class: 'credit' }, 'Made by GI8RPM'));
 }
 function go(id, newDraft = null) { tab = id; draft = newDraft; if (newDraft) setupId = null; drawTabs(); drawView(); }
-function drawView() { ({ log: drawLog, map: drawMap, stats: () => drawStats(), setups: drawSetups, books: drawBooks, settings: drawSettings })[tab](); }
+function drawView() { Psk.unmount(); ({ log: drawLog, map: drawMap, psk: () => Psk.mount($('#view'), false), stats: () => drawStats(), setups: drawSetups, books: drawBooks, settings: drawSettings })[tab](); }
 
 /* ---- log ---- */
 const mark = (st) => { const [c, t] = MARK[st.state]; return el('span', { class: `mk ${st.state}`, title: st.msg ? `${t}: ${st.msg}` : t, role: 'img', 'aria-label': t }, c); };
@@ -561,7 +561,9 @@ function drawSettings() {
     if (r.errors.length) return;
     const bad = r.listen.find((l) => !l.ok);
     if (bad) toast(bad.error, 'error'); else toast('Settings saved.');
-    if (p.lookupUser && (p.lookupPass || p.lookupUser !== s.lookupUser)) { const c = await call('checkLookup'); toast(c.msg, c.ok ? 'info' : 'error'); }
+    const ham = String(d.get('hamqthKey') || '').trim();
+    if (ham) { const x = await call('saveService', 'hamqth', { enabled: S.services.hamqth.enabled, values: { key: ham } }); showErrs(e, x.errors); if (x.errors.length) return; }
+    if (ham || (p.lookupUser && (p.lookupPass || p.lookupUser !== s.lookupUser))) { const c = await call('checkLookup'); toast(c.msg, c.ok ? 'info' : 'error'); }
     S = (await call('init')).state;
     if (form.isConnected) drawSettings();
   } },
@@ -576,8 +578,20 @@ function drawSettings() {
   el('div', { class: 'group' }, el('h3', {}, 'Logging'), el('div', { class: 'grid2', style: 'margin-top:10px' },
     field('QSO time sent', el('select', { name: 'timeOn' }, options([['start', 'When the QSO started'], ['end', 'When the QSO ended'], ['clock', 'Windows clock when the QSO is logged']], s.timeOn)), 'The Windows clock time is converted to UTC, which logbooks expect.'), field('Wait before sending (seconds)', t('holdSeconds'), 'Gives you time to correct a QSO first.')),
     el('p', { class: 'hint', style: 'margin-top:12px' }, `Every QSO you log is also saved to ${S.adiFile}`), S.txtFile && el('p', { class: 'hint' }, `A plain text list of all QSOs, including those from QRZ, is kept in ${S.txtFile}`)),
-  el('div', { class: 'group' }, el('h3', {}, 'Callsign lookup'), el('p', { class: 'soft' }, 'Uses your QRZ.com username and password, which are separate from the logbook key. QRZ needs an XML subscription for full details. Without this, HamQTH is used if you have saved its key in Logbooks.'),
-    el('div', { class: 'grid2 narrow' }, field('QRZ username', t('lookupUser', { autocomplete: 'off' })), field('QRZ password', el('input', { type: 'password', name: 'lookupPass', autocomplete: 'off', placeholder: s.lookupHasPass ? 'Saved. Type to replace it' : '' }))),
+  el('div', { class: 'group' }, el('h3', {}, 'Callsign lookup'), el('p', { class: 'soft' }, 'Names and addresses can come from QRZ.com, HamQTH or both. QRZ is asked first. Your QRZ logbook key is separate and carries on working either way.'),
+    el('div', { class: 'grid2 narrow' }, field('QRZ username', t('lookupUser', { autocomplete: 'off' }), 'Your callsign, not your email address.'), field('QRZ password', el('input', { type: 'password', name: 'lookupPass', autocomplete: 'off', placeholder: s.lookupHasPass ? 'Saved. Type to replace it' : '' }), 'Not a 2FA code. QRZ gives programs nowhere to enter one.')),
+    el('p', { class: 'hint', style: 'margin-top:12px' }, 'QRZ needs an XML subscription for full details. If it will not accept the right password, try changing it on QRZ to a long one with only letters and numbers. If it still refuses with 2FA on, use HamQTH below, which is free and needs no password here.'),
+    el('div', { class: 'narrow', style: 'margin-top:12px' }, field('HamQTH API key', el('input', { type: 'password', name: 'hamqthKey', autocomplete: 'off', placeholder: S.services.hamqth.has.key ? 'Saved. Type to replace it' : 'hqk_' }), 'Made in your HamQTH account. Used here for lookups only, unless you switch on HamQTH in Logbooks.')),
+    el('div', { class: 'row', style: 'margin-top:14px' }, el('button', { class: 'btn', type: 'button', id: 'trylook', onclick: async (ev) => {
+      const b = ev.currentTarget; const f = form.elements; const box = $('#tried', form);
+      const typed = f.lookupPass.value || f.hamqthKey.value || f.lookupUser.value.trim() !== (s.lookupUser || '');
+      b.disabled = true; b.textContent = 'Testing'; box.replaceChildren();
+      let r;
+      try { r = await call('tryLookup', { user: f.lookupUser.value, pass: f.lookupPass.value, ham: f.hamqthKey.value }); } catch { r = [{ ok: false, msg: 'The test could not be run. Try again.' }]; }
+      b.disabled = false; b.textContent = 'Test login';
+      box.replaceChildren(...r.map((x) => el('p', { class: x.ok ? 'conf' : 'bad' }, `${x.ok ? '✓' : '✕'} ${x.msg}`)), ...(typed && r.some((x) => x.ok) ? [el('p', {}, 'Press Save settings to keep it.')] : []));
+    } }, 'Test login'), el('span', { class: 'soft' }, 'Tries what is in the boxes above. Nothing is saved.')),
+    el('div', { id: 'tried', role: 'status', style: 'margin-top:8px' }),
     el('div', { class: 'stack', style: 'margin-top:12px' }, c('lookupAuto', 'Open the lookup by itself when I pick a station in JTDX or WSJT-X'), c('lookupTop', 'Keep the lookup on top of other windows'))),
   el('div', { class: 'group stack' }, el('h3', {}, 'Updates'), c('updateCheck', 'Check GitHub for a new version'),
     U && U.baked ? el('p', { class: 'soft' }, `Updates come from github.com/${U.repo}.`) : el('div', { class: 'narrow' }, field('GitHub repository', t('updateRepo', { placeholder: 'gi8rpm/QSO-Relay' }), 'Where new versions are published. It must be a public repository.')),
@@ -776,6 +790,7 @@ let rowsQueued = false;
 function queueRows() { if (rowsQueued) return; rowsQueued = true; requestAnimationFrame(() => { rowsQueued = false; if (tab === 'log') { drawFilters(); drawRows(); drawDetails(false); } if (tab === 'map') { drawMapBar(); drawGridInfo(); drawDxList(); paintMap(); } if (tab === 'stats') drawStats(); }); }
 window.relay.on((kind, data) => {
   if (!S) return;
+  if (kind.startsWith('psk-')) { Psk.event(kind, data); return; }
   if (kind === 'state') {
     const before = JSON.stringify(Object.values(S.services).map((s) => [s.enabled, s.paused, s.waiting]));
     const active = S.settings.activeProfile;
@@ -806,6 +821,7 @@ window.relay.on((kind, data) => {
   book = await call('book');
   for (const [id, x] of await call('bookSends')) bookSends.set(id, x);
   if (book.running) progress = 0;
+  Psk.setPopped(await call('pskPopped'));
   U = await call('updates'); drawUpdate();
   drawPath(); if (S.qso) drawQso(); tickClock(); drawTabs(); drawView();
   Promise.all([500, 600].map((w) => document.fonts.load(`${w} 13px "Barlow Semi Condensed"`))).then(paintMap);

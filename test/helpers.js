@@ -45,4 +45,34 @@ async function mockServer(handlers) {
   await new Promise((d) => srv.listen(0, '127.0.0.1', d));
   return { calls, base: `http://127.0.0.1:${srv.address().port}`, close: () => { srv.closeAllConnections(); srv.close(); }, handlers, to: (p) => calls.filter((c) => c.path === p) };
 }
-module.exports = { W, status, decodeMsg, logged, loggedAdif, adifText, udp, sleep, until, mockServer };
+// A stand-in for the PSK Reporter feed: enough MQTT to accept a listener and send it matching spots.
+async function mockFeed() {
+  const { Reader, packet } = require('../src/psk');
+  const net = require('node:net');
+  let line = Promise.resolve();
+  const out = { clients: [], ids: [], subs: new Set(), refuse: false };
+  const fits = (t, topic) => { const a = t.split('/'); const b = topic.split('/'); return a.every((x, i) => x === '#' || x === '+' || x === b[i]); };
+  const strings = (b, i, extra) => { const r = []; while (i < b.length) { const n = b.readUInt16BE(i); r.push(b.toString('utf8', i + 2, i + 2 + n)); i += 2 + n + extra; } return r; };
+  const srv = net.createServer((s) => {
+    out.clients.push(s); s.on('error', () => {}); s.on('close', () => { out.clients = out.clients.filter((x) => x !== s); if (!out.clients.length) out.subs.clear(); });
+    const rd = new Reader((first, b) => {
+      if (first === 0x10) { out.ids.push(strings(b, 10, 0)[0]); s.write(packet(0x20, Buffer.from([0, out.refuse ? 5 : 0]))); }
+      if (first === 0x82) { const l = strings(b, 2, 1); l.forEach((t) => out.subs.add(t)); s.write(packet(0x90, b.subarray(0, 2), Buffer.alloc(l.length))); }
+      if (first === 0xa2) { strings(b, 2, 0).forEach((t) => out.subs.delete(t)); s.write(packet(0xb0, b.subarray(0, 2))); }
+      if (first === 0xc0) s.write(packet(0xd0));
+    });
+    s.on('data', (d) => rd.push(d));
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  out.url = `mqtt://127.0.0.1:${srv.address().port}`;
+  // Sent in two pieces, as can happen on a real network.
+  out.spot = (j) => { const dot = (c) => c.replace(/\//g, '.'); const topic = `pskr/filter/v2/${j.b}/${j.md}/${dot(j.sc)}/${dot(j.rc)}/${j.sl.slice(0, 4)}/${j.rl.slice(0, 4)}/${j.sa}/${j.ra}`;
+    const n = [...out.subs].filter((t) => fits(t, topic)).length; const t = Buffer.from(topic); const l = Buffer.alloc(2); l.writeUInt16BE(t.length);
+    const p = packet(0x30, l, t, Buffer.from(JSON.stringify(j)));
+    for (let i = 0; i < n; i++) for (const c of out.clients) line = line.then(() => { c.write(p.subarray(0, 40)); return sleep(5); }).then(() => c.write(p.subarray(40)));
+    return n; };
+  out.close = () => { out.clients.forEach((c) => c.destroy()); srv.close(); };
+  return out;
+}
+
+module.exports = { W, status, decodeMsg, logged, loggedAdif, adifText, udp, sleep, until, mockServer, mockFeed };

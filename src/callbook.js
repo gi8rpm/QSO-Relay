@@ -66,7 +66,7 @@ function path(from, to) {
 class Callbook {
   // conf() returns {user, pass, hamqth}; it is read each time so changed settings apply at once.
   constructor({ fetch, conf, agent, urls = {} }) { Object.assign(this, { fetch, conf, agent, urls }); this.cache = new Map(); this.reset(); }
-  reset() { this.session = null; this.loginJob = null; this.stop = null; this.cache.clear(); }
+  reset() { this.twice = false; this.session = null; this.loginJob = null; this.stop = null; this.cache.clear(); }
 
   async get(url, opts = {}) {
     const res = await this.fetch(url, { ...opts, headers: { 'User-Agent': this.agent(), ...(opts.headers || {}) }, signal: AbortSignal.timeout(15000) });
@@ -88,10 +88,15 @@ class Callbook {
     if (!this.loginJob) {
       this.loginJob = (async () => {
         const c = this.conf();
-        const { session } = await this.xml({ username: c.user, password: c.pass, agent: this.agent() });
+        const wrong = (s) => !s.key && /password|username/i.test(s.error || '');
+        const enter = async (twice) => (await this.xml({ username: c.user, password: twice ? encodeURIComponent(c.pass) : c.pass, agent: this.agent() })).session;
+        let session = await enter(this.twice);
+        // QRZ's lookup service is reported to decode passwords twice, which spoils ones with symbols such as %
+        // or +. Try once more in that form. Never more than that: QRZ blocks programs that keep failing.
+        if (wrong(session) && !this.twice && encodeURIComponent(c.pass) !== c.pass) { session = await enter(true); this.twice = !!session.key; }
         if (!session.key) {
           const why = session.error || 'no reason given';
-          this.stop = { until: Date.now() + (/refused/i.test(why) ? DAY : 10 * 365 * DAY), why: /password|username/i.test(why) ? 'QRZ did not accept your username and password. Check them in Settings' : `QRZ refused the login: ${why}` };
+          this.stop = { until: Date.now() + (/refused/i.test(why) ? DAY : 10 * 365 * DAY), why: /password|username/i.test(why) ? `QRZ did not accept your username and password (its reply was "${why}"). See Callsign lookup in Settings for what to try` : `QRZ refused the login: ${why}` };
           throw new Error(this.stop.why);
         }
         this.session = session;

@@ -11,6 +11,7 @@ else run();
 function run() {
   let win = null;
   let lookWin = null;
+  let pskWin = null;
   let lookCall = '';
   let tray = null;
   let engine = null;
@@ -29,7 +30,7 @@ function run() {
     },
   };
 
-  const post = (kind, data) => { for (const w of [win, lookWin]) if (w && !w.isDestroyed()) w.webContents.send('relay', kind, data); };
+  const post = (kind, data) => { for (const w of [win, lookWin, pskWin]) if (w && !w.isDestroyed()) w.webContents.send('relay', kind, data); };
   const web = () => ({ preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false });
   const lock = (w) => { w.webContents.setWindowOpenHandler(() => ({ action: 'deny' })); w.webContents.on('will-navigate', (e) => e.preventDefault()); };
   const show = () => { if (!win || win.isDestroyed()) createWindow(); else { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } };
@@ -42,7 +43,7 @@ function run() {
     win.loadFile(path.join(__dirname, '..', 'ui', 'index.html'));
     lock(win);
     win.on('close', (e) => { if (!quitting && engine.settings.tray) { e.preventDefault(); win.hide(); } });
-    win.on('closed', () => { win = null; if (lookWin && !lookWin.isDestroyed()) lookWin.close(); });
+    win.on('closed', () => { win = null; for (const w of [lookWin, pskWin]) if (w && !w.isDestroyed()) w.close(); });
   }
 
   // The lookup pop-out. byItself: opened because JTDX moved to a new station, so it must not take the
@@ -72,6 +73,24 @@ function run() {
     w.on('closed', () => { if (lookWin === w) lookWin = null; });
   }
 
+  // Where a pop-out was last time, unless that screen has been unplugged.
+  function spot(at) {
+    if (!at) return {};
+    const a = screen.getDisplayMatching(at).workArea;
+    return at.x + 80 > a.x + a.width || at.x + at.width < a.x + 80 || at.y < a.y || at.y + 60 > a.y + a.height ? {} : at;
+  }
+  function openPsk() {
+    if (pskWin && !pskWin.isDestroyed()) { if (pskWin.isMinimized()) pskWin.restore(); pskWin.show(); pskWin.focus(); return; }
+    const w = new BrowserWindow({ width: 1100, height: 720, ...spot(engine.settings.pskBounds), minWidth: 640, minHeight: 440, show: false, icon, title: 'PSK Reporter', backgroundColor: '#12313a', autoHideMenuBar: true, webPreferences: web() });
+    pskWin = w;
+    lock(w);
+    w.loadFile(path.join(__dirname, '..', 'ui', 'psk.html'));
+    w.once('ready-to-show', () => { if (!dev.noShow) w.show(); });
+    w.on('close', () => { engine.settings.pskBounds = w.getNormalBounds(); engine.saveSettingsFile(); });
+    w.on('closed', () => { if (pskWin === w) pskWin = null; post('psk-window', false); });
+    post('psk-window', true);
+  }
+
   function applyShell() {
     const s = engine.settings;
     if (s.tray && !tray) {
@@ -89,10 +108,18 @@ function run() {
     updateCheck: () => updates.check(true),
     updateNow: () => updates.download(),
     openLookup: (call) => openLookup(String(call || '').toUpperCase(), false),
+    pskStart: () => ({ ...engine.psk.seen(), auto: !!engine.settings.pskAuto, popped: !!(pskWin && !pskWin.isDestroyed()) }),
+    pskPopped: () => !!(pskWin && !pskWin.isDestroyed()),
+    pskSeen: () => { engine.psk.seen(); },
+    pskWatch: (call) => engine.psk.watch(call),
+    pskOpen: () => openPsk(),
+    pskClose: () => { if (pskWin && !pskWin.isDestroyed()) pskWin.close(); show(); },
+    openSite: (id) => { const u = { psk: 'https://pskreporter.info/', pskmqtt: 'http://mqtt.pskreporter.info/' }[id]; if (u) shell.openExternal(u); },
     lookupStart: () => ({ call: lookCall, auto: engine.settings.lookupAuto, top: engine.settings.lookupTop }),
     lookup: (call) => engine.lookup(call),
     worked: (call, dxcc) => engine.worked(call, dxcc),
     photo: (call) => engine.photo(call),
+    tryLookup: (d) => engine.tryLookup(d),
     checkLookup: () => engine.checkLookup(),
     openOnQrz: (call) => { if (/^[A-Z0-9/]{3,16}$/.test(call)) shell.openExternal(`https://www.qrz.com/db/${call}`); },
     saveFilter: (f) => engine.saveFilter(f),
@@ -142,6 +169,8 @@ function run() {
     engine.on('book', (b) => post('book', b));
     engine.on('book-progress', (n) => post('book-progress', n));
     engine.on('lookup', (call) => { if (engine.settings.lookupAuto || (lookWin && !lookWin.isDestroyed())) openLookup(call, true); else lookCall = call; });
+    engine.psk.on('spots', (x) => post('psk-spots', x));
+    engine.psk.on('state', (x) => post('psk-state', x));
     engine.on('removed', (id) => post('removed', id));
     updates = new Updater({
       // Only an installed Windows copy can replace itself.

@@ -16,6 +16,7 @@ const { QsoTracker } = require('./qsostate');
 const { ENTITY, place } = require('../ui/dxcc');
 const { mergeBook, bookRow } = require('../ui/merge');
 const { cleanRules } = require('../ui/filters');
+const { Psk } = require('./psk');
 const { Callbook, baseCall, VALID, gridPoint, path: greatCircle } = require('./callbook');
 
 const BACKOFF = [60, 120, 300, 900, 1800, 3600].map((s) => s * 1000);
@@ -24,7 +25,7 @@ const DEFAULTS = {
   forward: '', forwardHoldQsos: true, timeOn: 'start', holdSeconds: 0, autoSend: true,
   activeProfile: '', tray: false, startup: false, profiles: null, services: {}, filters: [],
   lookupUser: '', lookupPass: '', lookupAuto: true, lookupTop: true, lookupBounds: null,
-  updateCheck: true, updateRepo: '',
+  updateCheck: true, updateRepo: '', pskAuto: true, pskBounds: null,
 };
 const EDITABLE = ['CALL', 'GRIDSQUARE', 'QSO_DATE', 'TIME_ON', 'QSO_DATE_OFF', 'TIME_OFF', 'BAND', 'FREQ', 'BAND_RX', 'FREQ_RX',
   'MODE', 'SUBMODE', 'RST_SENT', 'RST_RCVD', 'PROP_MODE', 'SAT_NAME', 'SAT_MODE', 'COMMENT', 'NAME'];
@@ -58,6 +59,7 @@ class Engine extends EventEmitter {
     this.bookSends = new Map(); // uploads of downloaded QSOs to other logbooks, by row id
     this.bookById = null;
     this.callbook = new Callbook({ fetch: f, urls, agent: () => this.ctx().userAgent, conf: () => ({ user: this.settings.lookupUser, pass: this.settings.lookupPass ? this.crypt.dec(this.settings.lookupPass) : '', hamqth: this.settings.services.hamqth && this.settings.services.hamqth.key ? this.plainCfg('hamqth').key : '' }) });
+    this.psk = new Psk({ ...(urls.psk ? { servers: [urls.psk] } : {}), waitScale: gapScale, own: () => this.settings.myCall || (this.radio && this.radio.deCall) || '', auto: () => this.settings.pskAuto });
     this.listenStatus = [];
     this.listener = new Listener();
     this.listener.on('message', (b, from) => this.onMessage(b, from));
@@ -118,12 +120,14 @@ class Engine extends EventEmitter {
     this.load();
     await this.listen();
     this.timer = setInterval(() => this.tick(), 250);
+    this.psk.start();
     this.writeTxt();
   }
 
   async stop() {
     clearInterval(this.timer);
     clearTimeout(this.dxTimer);
+    this.psk.stop();
     this.stopBook();
     for (const k of [...this.waiting.keys()]) this.commit(k);
     clearTimeout(this.txtTimer);
@@ -260,7 +264,9 @@ class Engine extends EventEmitter {
     }
     this.radio = { ...(this.radio && this.radio.id === m.id ? this.radio : {}), id: m.id, at: now, from: from.address };
     if (m.type === wsjtx.TYPE.STATUS) {
+      const was = this.radio.deCall;
       Object.assign(this.radio, { dialMHz: m.dialHz / 1e6, mode: m.txMode || m.mode, dxCall: m.dxCall, transmitting: m.transmitting, deCall: m.deCall, deGrid: m.deGrid, dxGrid: m.dxGrid });
+      if (was !== m.deCall) this.psk.sync();
       this.follow(m.dxCall);
       this.tracker.status(m, now);
       this.changed();
@@ -468,8 +474,39 @@ class Engine extends EventEmitter {
     if (r.setup) return { ok: false, msg: 'Enter your QRZ username and password first.' };
     if (r.error) return { ok: false, msg: `${r.error}.` };
     const s = this.callbook.session;
+    if (this.callbook.stop) return { ok: false, msg: `${this.callbook.stop.why}. Lookups will use HamQTH instead, which is working.` };
     if (s && (/non/i.test(s.subexp || '') || (r.info && r.info.limited))) return { ok: true, msg: 'QRZ lookup works, but without a subscription QRZ only gives basic details.' };
     return { ok: true, msg: `${r.info ? r.info.source : 'The'} lookup works.` };
+  }
+
+  // The Test login button in Settings: tries what is typed there without saving it. An empty password or
+  // key means the saved one. Each service answers for itself: {id, ok, msg}.
+  async tryLookup({ user = '', pass = '', ham = '' } = {}) {
+    const s = this.settings;
+    user = String(user).trim(); ham = String(ham).trim();
+    const same = user && user.toUpperCase() === String(s.lookupUser || '').toUpperCase();
+    const c = { user, pass: String(pass) || (same && s.lookupPass ? this.crypt.dec(s.lookupPass) : ''), hamqth: ham || this.callbook.conf().hamqth };
+    const out = [];
+    const say = (id, ok, msg) => out.push({ id, ok, msg: `${id === 'qrz' ? 'QRZ' : 'HamQTH'}: ${msg}` });
+    const book = new Callbook({ fetch: this.fetchFn, urls: this.urls, agent: () => this.ctx().userAgent, conf: () => c });
+    const call = s.myCall || (VALID.test(user.toUpperCase()) ? user.toUpperCase() : 'GI8RPM');
+    const run = async (id, name) => {
+      try {
+        const info = await book[id](call);
+        if (id === 'hamqth') { say(id, true, 'the key works.'); return; }
+        const basic = /non/i.test((book.session || {}).subexp || '') || (info && info.limited);
+        say(id, true, basic ? 'login works. Without an XML subscription QRZ only gives basic details.' : 'login works.');
+      } catch (e) {
+        const why = e.name === 'TimeoutError' ? `${name} took too long to reply. Try again` : /fetch failed|net::|ENOTFOUND|ECONN/i.test(e.message) ? `could not reach ${name}. Check your internet connection` : e.message.replace(/^(QRZ|HamQTH) /, '').replace(/\. See Callsign lookup.*$/, '');
+        say(id, false, `${why}.`);
+      }
+    };
+    if (/@/.test(user)) say('qrz', false, 'use your callsign as the username, not your email address.');
+    else if (user && !c.pass) say('qrz', false, 'type your password as well.');
+    else if (!user && pass) say('qrz', false, 'type your callsign as the username.');
+    else if (user) await run('qrz', 'QRZ');
+    if (c.hamqth) await run('hamqth', 'HamQTH');
+    return out.length ? out : [{ id: '', ok: false, msg: 'Type your QRZ callsign and password, or a HamQTH key, first.' }];
   }
 
   // ---- saved log filters ----
@@ -507,7 +544,7 @@ class Engine extends EventEmitter {
   async saveSettings(p) {
     const e = [];
     const n = {};
-    for (const k of ['myCall', 'myGrid', 'port', 'port2', 'network', 'multicast', 'forward', 'forwardHoldQsos', 'timeOn', 'holdSeconds', 'tray', 'startup', 'lookupUser', 'lookupAuto', 'lookupTop', 'updateCheck', 'updateRepo']) if (k in p) n[k] = p[k];
+    for (const k of ['myCall', 'myGrid', 'port', 'port2', 'network', 'multicast', 'forward', 'forwardHoldQsos', 'timeOn', 'holdSeconds', 'tray', 'startup', 'lookupUser', 'lookupAuto', 'lookupTop', 'updateCheck', 'updateRepo', 'pskAuto']) if (k in p) n[k] = p[k];
     const port = (v) => Number.isInteger(Number(v)) && Number(v) > 0 && Number(v) < 65536;
     if ('port' in n && !port(n.port)) e.push('The port must be a number from 1 to 65535.');
     if (n.port2 && !port(n.port2)) e.push('The second port must be a number from 1 to 65535.');
@@ -517,6 +554,7 @@ class Engine extends EventEmitter {
     if ('holdSeconds' in n && !(Number(n.holdSeconds) >= 0 && Number(n.holdSeconds) <= 3600)) e.push('The wait must be between 0 and 3600 seconds.');
     if (n.myGrid && !/^[A-Ra-r]{2}\d{2}([A-Xa-x]{2}(\d{2})?)?$/.test(n.myGrid.trim())) e.push('The locator should look like IO91 or IO91wm.');
     if (n.updateRepo) { const r = parseRepo(n.updateRepo); if (r) n.updateRepo = `${r.owner}/${r.repo}`; else e.push('The GitHub repository should look like GI8RPM/qso-relay.'); }
+    if (/@/.test(n.lookupUser || '')) e.push('For the QRZ username, use your callsign and not your email address. QRZ only takes email addresses on its website.');
     if (e.length) return { errors: e };
     if ('port' in n) n.port = Number(n.port);
     if ('holdSeconds' in n) n.holdSeconds = Number(n.holdSeconds);
@@ -532,6 +570,7 @@ class Engine extends EventEmitter {
     const relisten = net.some((k) => k in n && n[k] !== this.settings[k]);
     Object.assign(this.settings, n);
     this.saveSettingsFile();
+    this.psk.sync();
     if (relisten) await this.listen();
     return { errors: [], listen: this.listenStatus };
   }

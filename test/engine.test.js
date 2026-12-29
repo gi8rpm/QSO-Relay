@@ -12,18 +12,19 @@ const wsjtx = require('../src/wsjtx');
 const h = require('./helpers');
 
 let nextPort = 24000 + (process.pid % 1000);
-async function rig(t, { services = {}, handlers = {}, settings = {}, gapScale = 0.001, dir } = {}) {
+async function rig(t, { services = {}, handlers = {}, settings = {}, gapScale = 0.001, dir, psk = 'mqtt://127.0.0.1:9' } = {}) {
   const srv = await h.mockServer(handlers);
   const d = dir || fs.mkdtempSync(path.join(os.tmpdir(), 'relay-'));
   const port = ++nextPort;
   const urls = Object.fromEntries(['qrz', 'eqsl', 'qrzcq', 'clublog', 'hrdlog', 'hamqth', 'qo100dx', 'qrzxml', 'callbook', 'clublogmany'].map((k) => [k, `${srv.base}/${k}`]));
+  urls.psk = psk; // never the real feed
   const crypt = { enc: (s) => `x:${Buffer.from(s).toString('base64')}`, dec: (s) => Buffer.from(s.slice(2), 'base64').toString() };
   const mk = () => new Engine({ dataDir: path.join(d, 'data'), logDir: path.join(d, 'log'), programDir: path.join(d, 'prog'), urls, crypt, gapScale, mergeMs: 120 });
   const e = mk();
   const notices = [];
   e.on('notice', (n) => notices.push(n));
   await e.start();
-  await e.saveSettings({ port, ...settings });
+  await e.saveSettings({ port, pskAuto: false, ...settings });
   for (const [id, values] of Object.entries(services)) assert.deepEqual(e.saveService(id, { enabled: true, values: { ...values, ...(id === 'wavelog' ? { base: `${srv.base}/wl` } : {}) } }).errors, []);
   const u = h.udp();
   t.after(async () => { u.close(); await e.stop(); srv.close(); });
@@ -611,4 +612,79 @@ test('uploading many: stop, old downloads, and Club Log after an outage', async 
   assert.deepEqual(r.e.state().uploads, {}); assert.ok(r.e.log().every((q) => !q.sends.hrdlog && q.sends.clublog.state === 'sent'));
   r.e.book = { at: 1, qsos: [{ id: 5, call: 'A1A', date: '20260101', time: '1000', band: '20m', mode: 'FT8', grids: [] }] }; r.e.bookById = null;
   assert.match(r.e.uploadStart({ ids: ['qrz:5'], services: ['hrdlog'] }).error, /Download from QRZ first/);
+});
+
+const pskSpot = (sq, sc, rc, x = {}) => ({ sq, f: 14074500, md: 'FT8', rp: -12, t: Math.floor(Date.now() / 1000) - 60, sc, sl: 'IO74ab', rc, rl: 'JN48cd', sa: 265, ra: 230, b: '20m', ...x });
+test('PSK Reporter: own callsign by itself, others when looked up, and back after a lost connection', async (t) => {
+  const feed = await h.mockFeed();
+  t.after(() => feed.close());
+  const r = await rig(t, { psk: feed.url, settings: { pskAuto: true } });
+  const { psk } = r.e;
+  assert.equal(feed.ids.length, 0); // no callsign yet, so nothing to ask for
+  await r.u.send(h.status(14074000, { call: 'GI8RPM/P', grid: 'IO74' }), r.port); // JTDX says who the user is
+  await h.until(() => feed.subs.size === 2);
+  assert.deepEqual([...feed.subs], ['pskr/filter/v2/+/+/GI8RPM.P/#', 'pskr/filter/v2/+/+/+/GI8RPM.P/#']);
+  assert.match(feed.ids[0], /^qso-relay-GI8RPM-P-[0-9a-f]{8}$/);
+  const got = []; psk.on('spots', (x) => got.push(x));
+  assert.equal(feed.spot(pskSpot(1, 'GI8RPM/P', 'DL1ABC')), 1);
+  feed.spot(pskSpot(2, 'K1ABC', 'GI8RPM/P', { sl: 'FN42', rl: 'IO74', sa: 291, b: '70cm', rp: null, t: 5 }));
+  feed.spot(pskSpot(3, 'K1ABC', 'DL1ABC')); // someone else's
+  await h.until(() => (psk.spots.get('GI8RPM/P') || new Map()).size === 2);
+  const [a, b] = psk.seen().spots;
+  assert.deepEqual([a.tx, a.o, a.g, a.h, a.a, a.b, a.s], [true, 'DL1ABC', 'JN48cd', 'IO74ab', 230, '20m', -12]);
+  assert.deepEqual([b.tx, b.o, b.g, b.a, b.b, b.s], [false, 'K1ABC', 'FN42', 291, '70cm', null]);
+  assert.ok(Date.now() - b.t < 5000); // a receiver with the wrong time
+  await h.until(() => got.length); assert.equal(got[0].call, 'GI8RPM/P');
+  // look up someone else: one connection, both callsigns
+  for (const bad of ['+', 'GI8RPM/#', 'HELLO', '12345']) assert.match(psk.watch(bad).error, /callsign/);
+  assert.equal(psk.watch(' vk3abc ').call, 'VK3ABC');
+  await h.until(() => feed.subs.size === 4); assert.equal(feed.clients.length, 1);
+  feed.spot(pskSpot(9, 'GI8RPM/P', 'VK3ABC', { rl: 'QF22' })); // concerns both
+  await h.until(() => psk.seen().spots.length === 1 && psk.spots.get('GI8RPM/P').size === 3);
+  assert.equal(psk.seen().spots[0].tx, false);
+  // back to the user's own
+  assert.equal(psk.watch('').call, 'GI8RPM/P'); await h.until(() => feed.subs.size === 2);
+  // connection lost
+  feed.clients[0].destroy();
+  await h.until(() => psk.state === 'live' && feed.ids.length === 2 && feed.subs.size === 2);
+  assert.equal(psk.spots.get('GI8RPM/P').size, 3);
+  // with no window open and collecting switched off, the program leaves
+  psk.seenAt = 0; await r.e.saveSettings({ pskAuto: false });
+  await h.until(() => feed.clients.length === 0); assert.equal(psk.state, 'off');
+});
+
+test('QRZ lookup login: symbols in the password, email addresses, and HamQTH without a password', async (t) => {
+  const tries = []; let good = '';
+  const ses = (x) => `<?xml version="1.0"?><QRZDatabase><Session>${x}</Session></QRZDatabase>`;
+  const site = (c) => { const p = new URLSearchParams(c.body); if (p.has('username')) { tries.push(p.get('password')); return [200, ses(p.get('password') === good ? '<Key>K</Key>' : '<Error>Username/password incorrect </Error>')]; } return [200, ses('<Key>K</Key>').replace('<Session>', '<Callsign><call>F5PLS</call><fname>Jean</fname></Callsign><Session>')]; };
+  const r = await rig(t, { settings: { lookupUser: 'GI8RPM', lookupPass: 'a%b+c' }, handlers: { '/qrzxml': site, '/callbookGI8RPM?app=QSORelay': () => [200, JSON.stringify({ callsign: 'GI8RPM', name: 'Op' })] } });
+  good = 'a%b+c'; assert.equal((await r.e.checkLookup()).ok, true); assert.deepEqual(tries.splice(0), ['a%b+c']); // the normal way is tried first
+  good = 'a%25b%2Bc'; assert.equal((await r.e.checkLookup()).ok, true); assert.deepEqual(tries.splice(0), ['a%b+c', 'a%25b%2Bc']);
+  r.e.callbook.session = null; assert.equal((await r.e.lookup('F5PLS')).info.name, 'Jean'); assert.deepEqual(tries.splice(0), ['a%25b%2Bc']); // remembered
+  good = 'nothing'; const bad = await r.e.checkLookup(); assert.equal(bad.ok, false); assert.match(bad.msg, /reply was "Username\/password incorrect"/);
+  await r.e.lookup('DL1ABC'); assert.equal(tries.splice(0).length, 2); // no more attempts until the details change
+  await r.e.saveSettings({ lookupUser: 'GI8RPM', lookupPass: 'plain123' }); await r.e.checkLookup(); assert.deepEqual(tries.splice(0), ['plain123']);
+  assert.match((await r.e.saveSettings({ lookupUser: 'me@example.com' })).errors[0], /not your email/); assert.equal(r.e.settings.lookupUser, 'GI8RPM');
+  assert.deepEqual(r.e.saveService('hamqth', { enabled: false, values: { key: 'hqk_1' } }).errors, []);
+  assert.match((await r.e.checkLookup()).msg, /QRZ did not accept.*HamQTH instead/);
+  await r.e.saveSettings({ lookupUser: '' }); assert.deepEqual(await r.e.checkLookup(), { ok: true, msg: 'HamQTH lookup works.' });
+  assert.equal(r.e.state().services.hamqth.enabled, false);
+});
+
+test('Test login tries what is typed and saves nothing', async (t) => {
+  let n = 0;
+  const ses = (x) => `<?xml version="1.0"?><QRZDatabase>${/Key/.test(x) ? '<Callsign><call>GI8RPM</call></Callsign>' : ''}<Session>${x}</Session></QRZDatabase>`;
+  const site = (c) => { const p = new URLSearchParams(c.body); if (p.has('username')) n++; return [200, !p.has('username') || p.get('password') === 'right1' ? ses('<Key>K</Key><SubExp>non-subscriber</SubExp>') : ses('<Error>Username/password incorrect</Error>')]; };
+  const r = await rig(t, { settings: { lookupUser: 'GI8RPM', lookupPass: 'right1' }, handlers: { '/qrzxml': site, '/callbookGI8RPM?app=QSORelay': (c) => (c.headers.authorization === 'Bearer hqk_1' ? [200, '{"callsign":"GI8RPM"}'] : [401, '']) } });
+  const go = async (d) => (await r.e.tryLookup(d)).map((x) => `${x.ok} ${x.msg}`).join(' | ');
+  const before = JSON.stringify(r.e.settings);
+  assert.match(await go({ user: 'gi8rpm' }), /^true QRZ: login works\. Without an XML/); // the saved password
+  assert.equal(await go({ user: 'GI8RPM', pass: 'wrong1' }), 'false QRZ: did not accept your username and password (its reply was "Username/password incorrect").'); assert.equal(n, 2);
+  assert.match(await go({ user: 'DL1ABC' }), /type your password/); // never the saved password with another username
+  assert.match(await go({ user: 'a@b.c', pass: 'x' }), /not your email/); assert.match(await go({ pass: 'x' }), /callsign as the username/); assert.match(await go({}), /first\.$/);
+  assert.equal(n, 2);
+  assert.equal(await go({ ham: 'hqk_1' }), 'true HamQTH: the key works.');
+  assert.match(await go({ user: 'GI8RPM', ham: 'bad' }), /^true QRZ.* \| false HamQTH: did not accept the API key\.$/);
+  assert.equal(JSON.stringify(r.e.settings), before);
+  r.e.fetchFn = () => Promise.reject(new TypeError('fetch failed')); assert.match(await go({ user: 'GI8RPM' }), /could not reach QRZ/);
 });
