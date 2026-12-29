@@ -116,6 +116,10 @@ function run() {
     downloadBook: () => engine.downloadBook(),
     stopBook: () => engine.stopBook(),
     openTxt: () => { engine.writeTxt(); return shell.openPath(engine.txtFile); },
+    bookSends: () => [...engine.bookSends],
+    uploadPlan: (o) => engine.uploadPlan(o).plan,
+    uploadStart: (o) => engine.uploadStart(o),
+    uploadStop: () => engine.uploadStop(),
     openLogFolder: () => { if (require('node:fs').existsSync(engine.adiFile)) shell.showItemInFolder(engine.adiFile); else shell.openPath(engine.logDir); },
   };
 
@@ -134,6 +138,7 @@ function run() {
     engine.on('notice', (n) => (win ? post('notice', n) : early.push(n)));
     engine.on('state', (s) => post('state', s));
     engine.on('qso', (q) => post('qso', q));
+    engine.on('booksends', (list) => post('booksends', list));
     engine.on('book', (b) => post('book', b));
     engine.on('book-progress', (n) => post('book-progress', n));
     engine.on('lookup', (call) => { if (engine.settings.lookupAuto || (lookWin && !lookWin.isDestroyed())) openLookup(call, true); else lookCall = call; });

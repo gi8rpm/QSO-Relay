@@ -12,11 +12,11 @@ const EQSL_SAT_MODES = ['A', 'AU', 'B', 'HU', 'J', 'K', 'L', 'LU', 'LV', 'SX', '
 const clip = (s) => String(s || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240);
 const R = (state, msg, ref) => ({ state, msg: clip(msg), ref });
 
-async function http(ctx, url, opts) {
+async function http(ctx, url, opts, wait = 30000) {
   const res = await ctx.fetch(url, {
     ...opts,
     headers: { 'User-Agent': ctx.userAgent, ...(opts.headers || {}) },
-    signal: AbortSignal.timeout(30000),
+    signal: AbortSignal.timeout(wait),
   });
   return { status: res.status, body: await res.text() };
 }
@@ -98,18 +98,40 @@ const SERVICES = {
     help: 'Uses your eQSL callsign and password. The QTH nickname is only needed if you have more than one eQSL profile.',
     fields: [{ key: 'user', label: 'eQSL callsign' }, { key: 'pass', label: 'Password', secret: true },
       { key: 'nick', label: 'QTH nickname', optional: true }, { key: 'qslmsg', label: 'Message on the card', optional: true }],
-    async send(ctx, cfg, [q]) {
-      const f = { ...q.fields };
-      // eQSL rejects the whole record when it does not know the satellite mode code.
-      if (f.SAT_MODE && !EQSL_SAT_MODES.includes(f.SAT_MODE.toUpperCase())) delete f.SAT_MODE;
-      if (f.SAT_NAME) f.SAT_NAME = spelled('eqsl', f.SAT_NAME);
-      if (cfg.nick) f.APP_EQSL_QTH_NICKNAME = cfg.nick;
-      if (cfg.qslmsg) f.QSLMSG = cfg.qslmsg;
+    async post(ctx, cfg, qs, wait) {
+      const text = qs.map((q) => {
+        const f = { ...q.fields };
+        // eQSL rejects the whole record when it does not know the satellite mode code.
+        if (f.SAT_MODE && !EQSL_SAT_MODES.includes(f.SAT_MODE.toUpperCase())) delete f.SAT_MODE;
+        if (f.SAT_NAME) f.SAT_NAME = spelled('eqsl', f.SAT_NAME);
+        if (cfg.nick) f.APP_EQSL_QTH_NICKNAME = cfg.nick;
+        if (cfg.qslmsg) f.QSLMSG = cfg.qslmsg;
+        return adif.record(f);
+      }).join('\n');
       const fd = new FormData();
       fd.set('EQSL_USER', cfg.user);
       fd.set('EQSL_PSWD', cfg.pass);
-      fd.set('Filename', new Blob([adif.header(ctx.version) + adif.record(f)], { type: 'text/plain' }), 'qso.adi');
-      const { status, body } = await http(ctx, ctx.url('eqsl'), { method: 'POST', body: fd });
+      fd.set('Filename', new Blob([adif.header(ctx.version) + text], { type: 'text/plain' }), 'qso.adi');
+      return http(ctx, ctx.url('eqsl'), { method: 'POST', body: fd }, wait);
+    },
+    // A file of many QSOs. eQSL only gives a total, so unless every QSO went in, the group is
+    // sent again one at a time to learn what happened to each. eQSL skips the ones it already has.
+    many: {
+      max: 100, gapMs: 5000,
+      async send(ctx, cfg, qs) {
+        const { status, body } = await SERVICES.eqsl.post(ctx, cfg, qs, 120000);
+        if (status !== 200) return R('retry', `eQSL is unavailable (${status})`);
+        if (/No match on eQSL_User|Missing eQSL_/i.test(body)) return R('auth', 'eQSL did not recognise the callsign and password');
+        const m = /Result:\s*(\d+)\s+out of\s+(\d+)\s+records? added/i.exec(body);
+        if (!m) return R('retry', clip(body) || 'Empty reply from eQSL');
+        if (Number(m[1]) >= qs.length) return R('sent', 'Added to eQSL');
+        const dups = (body.match(/Bad record: Duplicate/gi) || []).length;
+        if (dups >= qs.length) return R('dup', 'Already on eQSL');
+        return R('single', 'Checking one at a time');
+      },
+    },
+    async send(ctx, cfg, [q]) {
+      const { status, body } = await SERVICES.eqsl.post(ctx, cfg, [q]);
       if (status !== 200) return R('retry', `eQSL is unavailable (${status})`);
       const text = clip(body);
       const m = /Result:\s*(\d+)\s+out of\s+(\d+)\s+records? added/i.exec(body);
@@ -125,7 +147,7 @@ const SERVICES = {
   },
 
   qrzcq: {
-    name: 'QRZCQ', url: 'https://ssl.qrzcq.com/api/logupload', gapMs: 65000, batch: 50,
+    name: 'QRZCQ', url: 'https://ssl.qrzcq.com/api/logupload', gapMs: 65000, batch: 100,
     help: 'QRZCQ calls this upload an alpha service and allows one upload a minute, so QSOs go in small groups. It only confirms that the upload was queued.',
     fields: [{ key: 'call', label: 'QRZCQ callsign' }, { key: 'key', label: 'API key', secret: true }],
     async send(ctx, cfg, qs) {
@@ -146,6 +168,20 @@ const SERVICES = {
     help: 'Use an application password from Club Log under Settings, App Passwords. Club Log also gives each program its own API key: email their helpdesk to ask for one for QSO Relay.',
     fields: [{ key: 'email', label: 'Club Log email' }, { key: 'pass', label: 'Application password', secret: true },
       { key: 'call', label: 'Club Log callsign' }, { key: 'api', label: 'Program API key', secret: true }],
+    // Club Log does not allow batches on its real-time address, so groups go as one file to the other one.
+    many: {
+      max: 5000, gapMs: 120000, auto: 5,
+      async send(ctx, cfg, qs) {
+        const fd = new FormData();
+        for (const [k, v] of Object.entries({ email: cfg.email, password: cfg.pass, callsign: cfg.call, api: cfg.api })) fd.set(k, v);
+        fd.set('file', new Blob([adif.header(ctx.version) + qs.map((q) => adif.record(q.fields)).join('\n')], { type: 'text/plain' }), 'qso-relay.adi');
+        const { status, body } = await http(ctx, ctx.url('clublogmany', 'https://clublog.org/putlogs.php'), { method: 'POST', body: fd }, 180000);
+        if (status === 200) return R('sent', 'Sent to Club Log, which adds it within a minute or so');
+        if (status === 403 && /already|duplicate|same (file|log)/i.test(body)) return R('dup', 'Club Log already has this upload');
+        if (busy(status)) return R('retry', clip(body) || `Club Log is unavailable (${status})`);
+        return R('auth', clip(body) || `Club Log refused the upload (${status})`); // it asks programs to stop on any other error
+      },
+    },
     async send(ctx, cfg, [q]) {
       const { status, body } = await http(ctx, ctx.url('clublog'), form({ email: cfg.email, password: cfg.pass, callsign: cfg.call, adif: adif.record(q.fields), api: cfg.api }));
       if (status === 200) return /duplicate/i.test(body) ? R('dup', 'Already in Club Log') : R('sent', clip(body) || 'Added to Club Log');
@@ -157,7 +193,7 @@ const SERVICES = {
   },
 
   lotw: {
-    name: 'LoTW', url: '', gapMs: 20000, batch: 100,
+    name: 'LoTW', url: '', gapMs: 20000, batch: 500,
     help: 'Signs and uploads through TQSL, which must already be installed with your certificate. Enter the station location exactly as it is named in TQSL.',
     fields: [{ key: 'location', label: 'TQSL station location' },
       { key: 'tqsl', label: 'TQSL program', optional: true, placeholder: 'Found automatically' }],

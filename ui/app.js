@@ -150,13 +150,14 @@ let rules = {}; // what the log list is filtered by
 let filterId = ''; // the ready-made or saved filter the rules came from
 let panelOpen = false;
 let limit = 300;
+const bookSends = new Map(); // uploads of downloaded QSOs, by row id
 let merged = null; // cached list of every QSO, newest first
 function allQsos() {
   if (merged) return merged;
   places.clear();
   const { match, extra } = mergeBook([...log.values()], book.qsos);
   const at = (q) => q.fields.QSO_DATE + (q.fields.TIME_ON || '').padEnd(6, '0');
-  const list = [...log.values(), ...extra.map(bookRow)].map((q) => [at(q), q]).sort((x, y) => (x[0] < y[0] ? 1 : x[0] > y[0] ? -1 : 0)).map((x) => x[1]);
+  const list = [...log.values(), ...extra.map((b, i) => bookRow(b, i, bookSends.get(`qrz:${b.id}`)))].map((q) => [at(q), q]).sort((x, y) => (x[0] < y[0] ? 1 : x[0] > y[0] ? -1 : 0)).map((x) => x[1]);
   merged = { list, match, byId: new Map(list.map((q) => [q.id, q])) };
   return merged;
 }
@@ -166,11 +167,60 @@ function drawLog() {
     el('div', { class: 'logbar' }, el('input', { type: 'text', id: 'find', placeholder: 'Find a callsign or locator', 'aria-label': 'Find a callsign or locator', value: search, oninput: (e) => { search = e.target.value; limit = 300; drawRows(); } }),
       el('select', { id: 'source', 'aria-label': 'Filter', onchange: (e) => useFilter(e.target.value) }),
       el('button', { class: 'btn', id: 'more', 'aria-expanded': String(panelOpen), onclick: () => { panelOpen = !panelOpen; $('#more').setAttribute('aria-expanded', panelOpen); drawPanel(); } }, 'Edit filter'),
-      el('span', { class: 'soft', id: 'count' }), el('span', { class: 'grow' }), el('span', { id: 'getlog' }), el('button', { class: 'btn', onclick: async () => { const e = await call('openTxt'); if (e) toast(`Could not open log.txt: ${e}`, 'error'); } }, 'Open log.txt'), el('button', { class: 'btn', onclick: () => call('openLogFolder') }, 'Open log folder')),
-    el('div', { id: 'panel' }), el('div', { class: 'scroll', id: 'rows' })));
-  drawFilters(); drawPanel(); drawGet(); drawRows();
+      el('span', { class: 'soft', id: 'count' }), el('span', { class: 'grow' }), el('span', { id: 'getlog' }), el('button', { class: 'btn', id: 'upbtn', 'aria-expanded': String(upOpen), onclick: () => { upOpen = !upOpen; upPlan = null; $('#upbtn').setAttribute('aria-expanded', upOpen); drawUpload(); planUpload(0); } }, 'Upload to logbooks'), el('button', { class: 'btn', onclick: async () => { const e = await call('openTxt'); if (e) toast(`Could not open log.txt: ${e}`, 'error'); } }, 'Open log.txt'), el('button', { class: 'btn', onclick: () => call('openLogFolder') }, 'Open folder')),
+    el('div', { id: 'panel' }), el('div', { id: 'upload' }), el('div', { id: 'uploads', role: 'status' }), el('div', { class: 'scroll', id: 'rows' })));
+  drawFilters(); drawPanel(); drawGet(); drawRows(); drawUpload(); drawUploads();
   if (selected) drawDetails();
 }
+/* uploading many at once */
+let listed = []; // the QSOs the filter is showing
+let upOpen = false;
+let upPlan = null;
+let upStation = '';
+const upPick = {}; // logbooks ticked or unticked by hand
+let upTimer = null;
+function planUpload(ms) {
+  clearTimeout(upTimer);
+  if (!upOpen) return;
+  upTimer = setTimeout(async () => { upPlan = await call('uploadPlan', { ids: listed.map((q) => q.id), station: upStation }); drawUpload(); }, ms);
+}
+const howLong = (s) => (s < 90 ? 'about a minute' : s < 5400 ? `about ${Math.round(s / 60)} minutes` : `about ${Math.round(s / 3600)} hours`);
+function drawUpload() {
+  const host = $('#upload');
+  if (!host) return;
+  if (!upOpen) { host.replaceChildren(); return; }
+  const p = upPlan;
+  if (!p) { host.replaceChildren(el('div', { class: 'panel' }, 'Checking which QSOs each logbook still needs')); return; }
+  const n = (v) => v.toLocaleString('en-GB');
+  const ticked = (id) => p.services[id].ready && p.services[id].todo > 0 && upPick[id] !== false;
+  const ready = Object.entries(p.services).filter(([, s]) => s.ready);
+  const off = Object.entries(p.services).filter(([, s]) => !s.ready);
+  const go_ = el('button', { class: 'btn main', type: 'button', onclick: async () => {
+    const r = await call('uploadStart', { ids: listed.map((q) => q.id), services: ready.map(([id]) => id).filter(ticked), station: p.station });
+    if (r.error) { toast(r.error, 'error'); return; }
+    toast('Upload started. You can carry on using the program.');
+    upOpen = false; upPlan = null; $('#upbtn').setAttribute('aria-expanded', 'false'); drawUpload();
+  } });
+  const refresh = () => { const some = ready.some(([id]) => ticked(id)); go_.disabled = !some || p.stale; go_.textContent = some || !ready.length ? 'Upload' : 'Nothing to upload'; };
+  refresh();
+  host.replaceChildren(el('div', { class: 'panel stack' }, el('h3', {}, `Upload ${p.total === 1 ? 'this QSO' : `these ${n(p.total)} QSOs`}`),
+    el('p', { class: 'soft' }, 'This sends the QSOs listed below, so choose a filter first if you only want some of them. Any that a logbook already has from this program are left out.'),
+    p.stale && el('div', { class: 'fix' }, el('p', {}, 'Your QRZ download is from an older version and does not say which callsign and locator you used. Download it again before uploading.'), el('button', { class: 'btn main', type: 'button', onclick: getBook }, 'Download from QRZ')),
+    p.stations.length > 1 && el('div', { class: 'narrow' }, field('QSOs made as', el('select', { onchange: (e) => { upStation = e.target.value; planUpload(0); } }, options(p.stations.map(([c, k]) => [c, `${c || 'Callsign not known'} (${n(k)})`]), p.station)), 'One callsign at a time, because each logbook account belongs to one callsign.')),
+    p.if70 > 0 && el('p', { class: 'warn' }, `${n(p.if70)} of these ${p.if70 === 1 ? 'is' : 'are'} logged as 70cm with no satellite. If ${p.if70 === 1 ? 'it was' : 'they were'} really made through your transverter, correct ${p.if70 === 1 ? 'it' : 'them'} before uploading.`),
+    ready.length ? el('div', { class: 'uplist' }, ready.map(([id, s]) => el('label', { class: 'check' }, el('input', { type: 'checkbox', 'data-up': id, checked: ticked(id), disabled: !s.todo, onchange: (e) => { upPick[id] = e.target.checked; refresh(); } }),
+      el('span', {}, el('b', {}, s.name), el('span', { class: s.paused ? 'bad' : 'soft' }, s.paused ? `Paused: ${s.paused}` : [s.todo ? `${n(s.todo)} to send, ${howLong(s.seconds)}` : 'Nothing to send', s.done && `${n(s.done)} already there`, s.skip && `${n(s.skip)} not QO-100`].filter(Boolean).join('. ')))))) : el('p', {}, 'No logbooks are switched on yet.'),
+    off.length > 0 && el('div', { class: 'row' }, el('span', { class: 'soft' }, 'Not set up:'), off.map(([id, s]) => el('button', { class: 'btn', type: 'button', onclick: () => { bookId = id; go('books'); } }, s.name))),
+    el('div', { class: 'row' }, go_, el('button', { class: 'btn quiet', type: 'button', onclick: () => { upOpen = false; $('#upbtn').setAttribute('aria-expanded', 'false'); drawUpload(); } }, 'Close'))));
+}
+function drawUploads() { // progress
+  const host = $('#uploads');
+  if (!host) return;
+  const left = Object.entries(S.uploads || {});
+  host.hidden = !left.length;
+  if (left.length) host.replaceChildren(el('span', {}, `Uploading. Still to go: ${left.map(([id, k]) => `${S.services[id].name} ${k.toLocaleString('en-GB')}${S.services[id].paused ? ' (paused, check Logbooks)' : ''}`).join(', ')}`), el('button', { class: 'btn', onclick: () => call('uploadStop') }, 'Stop'));
+}
+
 /* filters */
 const copyOf = (q) => q.book || allQsos().match.get(q.id);
 const places = new Map(); // QSO id -> its entity and zone
@@ -266,11 +316,13 @@ function drawRows() {
   const host = $('#rows');
   if (!host) return;
   const { list } = allQsos();
-  for (const id of ['#find', '#source', '#more']) $(id).hidden = !list.length;
+  for (const id of ['#find', '#source', '#more', '#upbtn']) $(id).hidden = !list.length;
   if (!list.length) { host.replaceChildren(firstRun()); $('#count').textContent = ''; return; }
   const s = search.trim().toUpperCase();
   const test = filterTest(rules);
   const all = list.filter((q) => test(q) && (!s || q.fields.CALL.includes(s) || (q.fields.GRIDSQUARE || '').toUpperCase().includes(s)));
+  listed = all;
+  if (upOpen) planUpload(300);
   const rows = all.slice(0, limit);
   $('#count').textContent = all.length === list.length ? count(all.length) : `${all.length.toLocaleString('en-GB')} of ${count(list.length)}`;
   const ids = Object.keys(SHORT).filter((id) => S.services[id].enabled || rows.some((q) => q.sends[id]) || (id === 'qrz' && book.qsos.length));
@@ -292,7 +344,7 @@ function bookDetails(q) {
   return el('aside', { 'aria-label': 'QSO details' },
     el('div', { class: 'head' }, el('h2', {}, f.CALL), el('button', { class: 'btn quiet', onclick: () => { selected = null; drawRows(); drawDetails(); } }, 'Close')),
     el('p', { class: 'soft' }, 'Downloaded from QRZ. To change it, edit it on QRZ and download again.'),
-    el('dl', {}, rows.flatMap(([t, v]) => [el('dt', {}, t), el('dd', {}, v)])), el('div', { style: 'margin-top:16px' }, lookBtn(f.CALL)));
+    el('dl', {}, rows.flatMap(([t, v]) => [el('dt', {}, t), el('dd', {}, v)])), el('div', { style: 'margin-top:16px' }, lookBtn(f.CALL)), el('h3', { style: 'margin:20px 0 4px' }, 'Other logbooks'), sendList(q));
 }
 const lookBtn = (c) => el('button', { class: 'btn', type: 'button', onclick: () => call('openLookup', c) }, 'Look up callsign');
 function firstRun() {
@@ -310,7 +362,7 @@ function drawDetails(force = true) {
   const old = $('#view aside');
   const q = selected && (log.get(selected) || allQsos().byId.get(selected));
   if (!q || tab !== 'log') { if (old) old.remove(); shownDetails = null; return; }
-  if (q.book) { if (force || shownDetails !== q.id) { shownDetails = q.id; const a = bookDetails(q); if (old) old.replaceWith(a); else $('#view').append(a); } return; }
+  if (q.book) { if (!force && old && shownDetails === q.id) { $('.sends', old).replaceWith(sendList(q)); return; } if (force || shownDetails !== q.id) { shownDetails = q.id; const a = bookDetails(q); if (old) old.replaceWith(a); else $('#view').append(a); } return; }
   if (!force && old && shownDetails === q.id) { $('.sends', old).replaceWith(sendList(q)); return; }
   shownDetails = q.id;
   const f = q.fields;
@@ -361,7 +413,8 @@ function drawDetails(force = true) {
   if (old) old.replaceWith(a); else $('#view').append(a);
 }
 function sendList(q) {
-  const ids = Object.keys(SHORT).filter((id) => S.services[id].enabled || q.sends[id]);
+  const ids = Object.keys(SHORT).filter((id) => (S.services[id].enabled || q.sends[id]) && !(q.book && id === 'qrz'));
+  if (!ids.length) return el('div', { class: 'sends' }, el('p', { class: 'soft', style: 'padding-top:8px' }, 'No other logbooks are switched on.'));
   return el('div', { class: 'sends' }, ids.map((id) => {
     const st = q.sends[id];
     const sv = S.services[id];
@@ -733,11 +786,13 @@ window.relay.on((kind, data) => {
       if (tab === 'books') document.querySelectorAll('[data-svc]').forEach((b) => { const s = S.services[b.dataset.svc]; const sp = $('span', b); sp.className = !s.enabled ? '' : s.paused ? 'bad' : 'on'; sp.textContent = !s.enabled ? 'Off' : s.paused ? 'Paused, check details' : s.waiting ? `On, ${s.waiting} waiting` : 'On'; });
       queueRows();
     }
+    drawUploads();
     if (tab === 'map') paintMap();
     if (tab === 'setups' && active !== S.settings.activeProfile && draft && draft.id) { const cur = S.settings.profiles.find((p) => p.id === draft.id); if (JSON.stringify(cur) === JSON.stringify(draft)) drawSetups(); }
   } else if (kind === 'qso') { log.set(data.id, data); merged = null; queueRows(); if (S.qso && S.qso.id === data.id) drawQso(); }
   else if (kind === 'removed') { log.delete(data); merged = null; if (selected === data) selected = null; queueRows(); }
   else if (kind === 'book-progress') { progress = data; const m = $('#bookmsg'); if (m) m.textContent = `Downloading, ${data.toLocaleString('en-GB')} QSOs so far`; drawGet(); }
+  else if (kind === 'booksends') { for (const [id, x] of data) { bookSends.set(id, x); const row = merged && merged.byId.get(id); if (row) row.sends = x; } queueRows(); }
   else if (kind === 'book') { book = data; merged = null; queueRows(); }
   else if (kind === 'updates') gotUpdates(data);
   else if (kind === 'notice') toast(data.text, data.kind);
@@ -749,6 +804,7 @@ window.relay.on((kind, data) => {
   document.body.append(datalist('sats', S.satNames.map((m) => [m])));
   for (const q of qsos) log.set(q.id, q);
   book = await call('book');
+  for (const [id, x] of await call('bookSends')) bookSends.set(id, x);
   if (book.running) progress = 0;
   U = await call('updates'); drawUpdate();
   drawPath(); if (S.qso) drawQso(); tickClock(); drawTabs(); drawView();

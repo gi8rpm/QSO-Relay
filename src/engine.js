@@ -55,6 +55,8 @@ class Engine extends EventEmitter {
     this.tracker = new QsoTracker();
     this.book = { at: 0, qsos: [] }; // copy of the QRZ logbook, for the map only
     this.bookJob = null;
+    this.bookSends = new Map(); // uploads of downloaded QSOs to other logbooks, by row id
+    this.bookById = null;
     this.callbook = new Callbook({ fetch: f, urls, agent: () => this.ctx().userAgent, conf: () => ({ user: this.settings.lookupUser, pass: this.settings.lookupPass ? this.crypt.dec(this.settings.lookupPass) : '', hamqth: this.settings.services.hamqth && this.settings.services.hamqth.key ? this.plainCfg('hamqth').key : '' }) });
     this.listenStatus = [];
     this.listener = new Listener();
@@ -65,6 +67,7 @@ class Engine extends EventEmitter {
   // ---- files ----
   get settingsFile() { return path.join(this.dataDir, 'settings.json'); }
   get logFile() { return path.join(this.dataDir, 'log.jsonl'); }
+  get uploadsFile() { return path.join(this.dataDir, 'qrz-uploads.jsonl'); }
   get bookFile() { return path.join(this.dataDir, 'qrz-logbook.json'); }
   get adiFile() { return path.join(this.logDir, 'qso-relay.adi'); }
 
@@ -93,7 +96,16 @@ class Engine extends EventEmitter {
         } catch { /* a line cut short by a crash or power loss */ }
       }
     }
-    for (const q of this.qsos.values()) {
+    let ups = 0;
+    if (fs.existsSync(this.uploadsFile)) {
+      for (const line of fs.readFileSync(this.uploadsFile, 'utf8').split('\n')) {
+        if (!line) continue;
+        ups++;
+        try { const u = JSON.parse(line); if (u.id && u.sends) this.bookSends.set(u.id, u.sends); } catch { /* cut short */ }
+      }
+    }
+    if (ups > 500 && ups > this.bookSends.size * 3) atomicWrite(this.uploadsFile, [...this.bookSends].map(([id, sends]) => `${JSON.stringify({ id, sends })}\n`).join(''));
+    for (const q of [...this.qsos.values(), ...[...this.bookSends].map(([id, sends]) => ({ id, sends }))]) {
       for (const [svc, st] of Object.entries(q.sends)) {
         if (st.state === 'sending') st.state = 'pending';
         if (st.state === 'pending' && this.pending[svc]) this.pending[svc].add(q.id);
@@ -128,6 +140,39 @@ class Engine extends EventEmitter {
   saveSettingsFile() { atomicWrite(this.settingsFile, JSON.stringify(this.settings, null, 2)); this.changed(); }
   persist(q) { fs.appendFileSync(this.logFile, `${JSON.stringify(q)}\n`); this.emit('qso', q); this.queueTxt(); }
 
+  // A QSO by id: one logged here, or one from the QRZ download (its id starts with qrz:).
+  item(id) {
+    const own = this.qsos.get(id);
+    if (own || !String(id).startsWith('qrz:')) return own;
+    if (!this.bookById) this.bookById = new Map(this.book.qsos.filter((b) => b.id).map((b) => [`qrz:${b.id}`, b]));
+    const b = this.bookById.get(id);
+    if (!b) return undefined;
+    if (!this.bookSends.has(id)) this.bookSends.set(id, {});
+    return { id, book: b, holdUntil: 0, sends: this.bookSends.get(id), fields: this.bookFields(b) };
+  }
+  // The downloaded copy as a full record that another logbook can take.
+  bookFields(b) {
+    const f = { ...bookRow(b).fields, ...adif.modeFields(b.mode), STATION_CALLSIGN: b.me || this.settings.myCall, MY_GRIDSQUARE: b.myGrid || (!b.me || b.me === this.settings.myCall ? this.settings.myGrid : '') };
+    if (b.grids.length > 1) { f.VUCC_GRIDS = b.grids.join(','); f.GRIDSQUARE = b.grid || ''; }
+    if (f.SAT_NAME) { f.SAT_NAME = satellites.tidy(f.SAT_NAME); f.PROP_MODE = 'SAT'; f.SAT_MODE = f.SAT_MODE || satellites.modeCode(f.BAND, f.BAND_RX); } else f.PROP_MODE = b.prop;
+    for (const k of Object.keys(f)) if (!f[k]) delete f[k];
+    return f;
+  }
+  // Saves and announces changed QSOs of either kind.
+  save(list) {
+    const own = list.filter((q) => !q.book);
+    const got = list.filter((q) => q.book);
+    if (own.length) fs.appendFileSync(this.logFile, own.map((q) => `${JSON.stringify(q)}\n`).join(''));
+    if (got.length) fs.appendFileSync(this.uploadsFile, got.map((q) => `${JSON.stringify({ id: q.id, sends: q.sends })}\n`).join(''));
+    this.tell(list);
+    this.queueTxt();
+  }
+  tell(list) {
+    for (const q of list) if (!q.book) this.emit('qso', q);
+    const got = list.filter((q) => q.book).map((q) => [q.id, q.sends]);
+    if (got.length) this.emit('booksends', got);
+  }
+
   appendAdi(q) {
     try {
       fs.mkdirSync(this.logDir, { recursive: true });
@@ -147,7 +192,7 @@ class Engine extends EventEmitter {
   queueTxt(ms = 1500) { clearTimeout(this.txtTimer); this.txtTimer = setTimeout(() => this.writeTxt(), ms); }
   txtText() {
     const { match, extra } = mergeBook([...this.qsos.values()], this.book.qsos);
-    const all = [...this.qsos.values(), ...extra.map(bookRow)].sort((a, b) => seconds(a.fields) - seconds(b.fields));
+    const all = [...this.qsos.values(), ...extra.map((b, i) => bookRow(b, i, this.bookSends.get(`qrz:${b.id}`)))].sort((a, b) => seconds(a.fields) - seconds(b.fields));
     const WORD = { sent: 'sent', dup: 'already there', pending: 'waiting', sending: 'waiting', failed: 'NOT ACCEPTED', skipped: 'not sent' };
     const cols = [['Date', 10], ['UTC', 8], ['Call', 12], ['Locator', 8], ['Sent', 5], ['Rcvd', 5], ['TX band', 7], ['TX MHz', 11], ['RX band', 7], ['RX MHz', 11], ['Mode', 7], ['Satellite', 10], ['Logbooks', 0]];
     const line = (v) => v.map((x, i) => adif.ascii(x ?? '').padEnd(cols[i][1])).join('  ').trimEnd();
@@ -286,7 +331,7 @@ class Engine extends EventEmitter {
     return {
       fetch: this.fetchFn, version: this.version, tmpDir: this.dataDir,
       userAgent: `QSORelay/${this.version}${call ? ` (${adif.ascii(call)})` : ''}`,
-      url: (id) => this.urls[id] || SERVICES[id].url,
+      url: (id, other) => this.urls[id] || other || SERVICES[id].url,
     };
   }
 
@@ -297,42 +342,52 @@ class Engine extends EventEmitter {
       const cfg = this.settings.services[id];
       if (!cfg || !cfg.enabled || cfg.paused) continue;
       const due = [];
+      const { many } = SERVICES[id];
       for (const qid of this.pending[id]) {
-        const q = this.qsos.get(qid);
+        const q = this.item(qid);
         const st = q && q.sends[id];
         if (!st || st.state !== 'pending') { this.pending[id].delete(qid); continue; }
         if (!(this.settings.autoSend || st.manual) || (now < q.holdUntil && !st.manual) || now < (st.next || 0)) continue;
         due.push(q);
-        if (due.length >= (SERVICES[id].batch || 1)) break;
+        if (due.length >= (many ? many.max : SERVICES[id].batch || 1)) break;
       }
-      if (due.length) this.send(id, due);
+      if (!due.length) continue;
+      const group = many ? due.filter((q) => !q.sends[id].single) : [];
+      // One file for an upload started by hand, or when enough QSOs have piled up after an outage.
+      if (group.length && (group.some((q) => q.sends[id].bulk) || group.length >= (many.auto || Infinity))) this.send(id, group, many);
+      else this.send(id, due.slice(0, SERVICES[id].batch || 1));
     }
   }
 
-  async send(id, list) {
+  async send(id, list, how = SERVICES[id]) {
     this.busy[id] = true;
-    for (const q of list) { q.sends[id].state = 'sending'; this.emit('qso', q); }
+    for (const q of list) q.sends[id].state = 'sending';
+    this.tell(list);
     const rev = list.map((q) => q.rev || 0);
     let r;
     try {
       const cfg = this.plainCfg(id);
       r = configured(id, cfg)
-        ? await SERVICES[id].send(this.ctx(), cfg, list.map((q) => ({ fields: q.fields, replaces: q.sends[id].replaces })))
+        ? await how.send(this.ctx(), cfg, list.map((q) => ({ fields: q.fields, replaces: q.sends[id].replaces })))
         : { state: 'auth', msg: 'Some details are missing in Logbooks' };
     } catch (e) {
-      const why = e.name === 'TimeoutError' ? 'no reply within 30 seconds' : (e.cause && e.cause.code) || e.message;
+      const why = e.name === 'TimeoutError' ? 'no reply in time' : (e.cause && e.cause.code) || e.message;
       r = { state: 'retry', msg: `Could not reach ${SERVICES[id].name}: ${why}` };
     }
     const now = Date.now();
+    const kept = [];
     list.forEach((q, i) => {
-      if (!this.qsos.has(q.id)) return; // deleted meanwhile
+      if (!this.item(q.id) || !q.sends[id]) return; // deleted meanwhile
       const st = q.sends[id];
+      kept.push(q);
       const edited = (q.rev || 0) !== rev[i];
       st.msg = r.msg; st.at = now;
       if (['sent', 'dup'].includes(r.state) && r.ref) st.ref = r.ref;
       if (edited && st.requeue) { // corrected while it was on its way
         Object.assign(st, { state: 'pending', next: 0, tries: 0 });
         if (SERVICES[id].corrects && st.ref) st.replaces = st.ref;
+      } else if (r.state === 'single') {
+        Object.assign(st, { state: 'pending', next: 0, single: true });
       } else if (r.state === 'retry' || r.state === 'auth') {
         st.state = 'pending';
         st.tries = (st.tries || 0) + 1;
@@ -340,18 +395,18 @@ class Engine extends EventEmitter {
       } else {
         st.state = r.state;
         if (id === 'qrz' && st.replaces) this.dropFromBook(st.replaces);
-        delete st.replaces; delete st.manual;
+        delete st.replaces; delete st.manual; delete st.bulk; delete st.single; delete st.was;
         this.pending[id].delete(q.id);
       }
       delete st.requeue;
-      this.persist(q);
     });
+    this.save(kept);
     if (r.state === 'auth' && this.settings.services[id]) {
       this.settings.services[id].paused = r.msg || 'The login was refused';
       this.saveSettingsFile();
       this.notice('error', `${SERVICES[id].name} is paused: ${this.settings.services[id].paused}. Check it in Logbooks.`);
     }
-    this.nextAt[id] = now + SERVICES[id].gapMs * this.gapScale;
+    this.nextAt[id] = now + how.gapMs * this.gapScale;
     this.busy[id] = false;
     this.changed();
   }
@@ -445,7 +500,7 @@ class Engine extends EventEmitter {
     settings.lookupHasPass = !!lookupPass;
     const live = this.radio && Date.now() - this.radio.at < 60000 ? this.radio : null;
     const path_ = live && live.dialMHz ? profiles.translate(this.profile, live.dialMHz) : null;
-    return { version: this.version, settings, services, radio: live, qso: live ? this.tracker.view() : null, plainOnly: !live && !!this.plainAt, onAir: path_, listen: this.listenStatus, heard: [...this.heard.values()], adiFile: this.adiFile, txtFile: this.txtFile || '', presets: profiles.PRESETS, catalog: satellites.CATALOG, satNames: satellites.NAMES };
+    return { version: this.version, settings, services, radio: live, qso: live ? this.tracker.view() : null, plainOnly: !live && !!this.plainAt, onAir: path_, listen: this.listenStatus, heard: [...this.heard.values()], adiFile: this.adiFile, txtFile: this.txtFile || '', uploads: this.uploadLeft(), presets: profiles.PRESETS, catalog: satellites.CATALOG, satNames: satellites.NAMES };
   }
   log() { return [...this.qsos.values()]; }
 
@@ -531,7 +586,9 @@ class Engine extends EventEmitter {
   }
   forgetService(id) {
     delete this.settings.services[id];
-    for (const qid of this.pending[id]) { const q = this.qsos.get(qid); if (q && q.sends[id] && q.sends[id].state === 'pending') { delete q.sends[id]; this.persist(q); } }
+    const gone = [];
+    for (const qid of this.pending[id]) { const q = this.item(qid); if (q && q.sends[id] && q.sends[id].state === 'pending') { delete q.sends[id]; gone.push(q); } }
+    this.save(gone);
     this.pending[id].clear();
     this.saveSettingsFile();
   }
@@ -548,7 +605,8 @@ class Engine extends EventEmitter {
       const r = await qrzbook.download({ fetch: this.fetchFn, url: c.url('qrz'), key, userAgent: c.userAgent, waitMs: 300 * this.gapScale, retryMs: 3000 * this.gapScale,
         cancelled: () => job.stop, onPage: (n) => this.emit('book-progress', n) });
       if (r.error) return r;
-      this.book = { at: Date.now(), qsos: r.qsos };
+      this.book = { v: 2, at: Date.now(), qsos: r.qsos };
+      this.bookById = null;
       atomicWrite(this.bookFile, JSON.stringify(this.book));
       this.queueTxt(0);
       this.emit('book', this.book);
@@ -560,6 +618,7 @@ class Engine extends EventEmitter {
     const left = this.book.qsos.filter((b) => String(b.id) !== String(logid));
     if (left.length === this.book.qsos.length) return;
     this.book.qsos = left;
+    this.bookById = null;
     atomicWrite(this.bookFile, JSON.stringify(this.book));
     this.emit('book', this.book);
   }
@@ -593,11 +652,87 @@ class Engine extends EventEmitter {
     this.nextAt[id] = Math.min(this.nextAt[id] || 0, Date.now() + SERVICES[id].gapMs * this.gapScale);
   }
   resend(qid, ids) {
-    const q = this.qsos.get(qid);
+    const q = this.item(qid);
     if (!q) return;
     for (const id of ids) if (SERVICES[id] && (this.settings.services[id] || {}).enabled) this.queue(q, id);
-    this.persist(q);
+    this.save([q]);
     this.changed();
+  }
+
+  // ---- uploading many QSOs at once ----
+  // Sorts the chosen QSOs into what each logbook still needs.
+  uploadPlan({ ids = [], station = '' } = {}) {
+    const items = ids.map((id) => this.item(id)).filter(Boolean);
+    const { match } = mergeBook([...this.qsos.values()], this.book.qsos);
+    const calls = new Map();
+    for (const q of items) { const c = q.fields.STATION_CALLSIGN || ''; calls.set(c, (calls.get(c) || 0) + 1); }
+    const main = this.settings.myCall || (this.radio && this.radio.deCall) || '';
+    // QSOs that do not say which callsign was used count as the main one.
+    if (calls.has('')) { const n = calls.get(''); calls.delete(''); if (main || !calls.size) calls.set(main, (calls.get(main) || 0) + n); }
+    const stations = [...calls].sort((a, b) => b[1] - a[1]);
+    const pick = calls.has(station) ? station : calls.has(main) ? main : (stations[0] || [''])[0];
+    const chosen = items.filter((q) => (q.fields.STATION_CALLSIGN || main || pick) === pick);
+    const services = {};
+    const lists = {};
+    for (const [id, s] of Object.entries(SERVICES)) {
+      const cfg = this.settings.services[id] || {};
+      const p = { name: s.name, ready: !!cfg.enabled && configured(id, cfg), paused: cfg.paused || '', todo: 0, done: 0, skip: 0, seconds: 0 };
+      lists[id] = [];
+      for (const q of chosen) {
+        const copy = q.book || match.get(q.id);
+        const st = (q.sends[id] || {}).state;
+        if (['sent', 'dup', 'pending', 'sending'].includes(st) || (id === 'qrz' && copy) || (id === 'lotw' && copy && /LoTW/.test(copy.by || ''))) p.done++;
+        else if (id === 'qo100dx' && q.fields.SAT_NAME !== 'QO-100') p.skip++;
+        else { p.todo++; lists[id].push(q); }
+      }
+      const step = s.many ? [s.many.max, s.many.gapMs] : [s.batch || 1, s.gapMs + (s.batch ? 0 : 700)];
+      p.seconds = Math.round((Math.max(0, Math.ceil(p.todo / step[0]) - 1) * step[1]) / 1000);
+      services[id] = p;
+    }
+    const plan = { total: items.length, chosen: chosen.length, stations, station: pick, services,
+      // Downloads made before version 1.8 did not keep the callsign and locator used.
+      stale: this.book.v !== 2 && items.some((q) => q.book), if70: chosen.filter((q) => q.fields.BAND === '70cm' && !q.fields.SAT_NAME).length };
+    return { plan, lists };
+  }
+  uploadStart({ ids, services = [], station } = {}) {
+    const { plan, lists } = this.uploadPlan({ ids, station });
+    if (plan.stale) return { error: 'Press Download from QRZ first, so each QSO carries your own callsign and locator.' };
+    const touched = new Set();
+    let n = 0;
+    for (const id of services) {
+      if (!plan.services[id] || !plan.services[id].ready) continue;
+      for (const q of lists[id]) {
+        const old = q.sends[id];
+        q.sends[id] = { state: 'pending', tries: 0, next: 0, manual: true, bulk: true, ...(old ? { was: old } : {}) };
+        this.pending[id].add(q.id);
+        touched.add(q);
+        n++;
+      }
+    }
+    if (!n) return { error: 'There is nothing to upload. These QSOs are already in the logbooks you ticked.' };
+    this.save([...touched]);
+    this.changed();
+    return { count: n };
+  }
+  uploadStop() {
+    const touched = new Set();
+    for (const [id, set] of Object.entries(this.pending)) {
+      for (const qid of [...set]) {
+        const q = this.item(qid);
+        const st = q && q.sends[id];
+        if (!st || !st.bulk || st.state !== 'pending') continue;
+        if (st.was) q.sends[id] = st.was; else delete q.sends[id];
+        set.delete(qid);
+        touched.add(q);
+      }
+    }
+    this.save([...touched]);
+    this.changed();
+  }
+  uploadLeft() {
+    const left = {};
+    for (const [id, set] of Object.entries(this.pending)) { let n = 0; for (const qid of set) { const st = ((this.qsos.get(qid) || { sends: this.bookSends.get(qid) || {} }).sends)[id]; if (st && st.bulk) n++; } if (n) left[id] = n; }
+    return left;
   }
   editQso(qid, changes, resendIds = []) {
     const q = this.qsos.get(qid);

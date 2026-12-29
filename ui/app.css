@@ -241,3 +241,16 @@ i.ok{background:var(--barok)} i.open{background:var(--baropen)}
 #update .btn.main:hover{background:#225260}
 #update progress{width:260px;height:10px;accent-color:#149c72}
 #update .notes{flex-basis:100%;white-space:pre-line;max-height:170px;overflow:auto;border-top:1px solid #b9b5a4;padding-top:8px}
+
+/* Upload panel */
+.panel .fix{margin:0}
+.uplist{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px 24px}
+.uplist b{display:block;font-weight:600}
+.uplist .soft,.uplist .bad{font-size:14px}
+#uploads{display:flex;align-items:center;gap:14px;margin:0 24px 12px;padding:8px 14px;background:var(--raised);border-radius:3px}
+#uploads[hidden]{display:none}
+#uploads span{flex:1}
+.logbar{gap:10px}
+.logbar .btn{padding:7px 11px}
+.logbar #find{width:185px}
+.logbar #source{width:180px}

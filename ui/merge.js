@@ -18,8 +18,9 @@
     return { match, extra: book.filter((b) => !used.has(b)) };
   }
   // A downloaded QSO in the same shape as a logged one.
-  function bookRow(b, i) {
-    return { id: `qrz:${b.id || i}`, book: b, sends: {}, fields: { CALL: b.call, QSO_DATE: b.date, TIME_ON: b.time, TIME_OFF: b.off, BAND: b.band, BAND_RX: b.bandRx, FREQ: b.freq, FREQ_RX: b.freqRx, MODE: b.mode,
+  // sends: what this program has uploaded of it to other logbooks.
+  function bookRow(b, i, sends) {
+    return { id: `qrz:${b.id || i}`, book: b, sends: sends || {}, fields: { CALL: b.call, QSO_DATE: b.date, TIME_ON: b.time, TIME_OFF: b.off, BAND: b.band, BAND_RX: b.bandRx, FREQ: b.freq, FREQ_RX: b.freqRx, MODE: b.mode,
       GRIDSQUARE: b.grid || b.grids.join(', '), RST_SENT: b.sent, RST_RCVD: b.rcvd, SAT_NAME: b.sat, SAT_MODE: b.satMode, NAME: b.name, COMMENT: b.comment } };
   }
   const api = { mergeBook, bookRow };

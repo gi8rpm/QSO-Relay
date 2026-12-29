@@ -22,7 +22,8 @@ function compact(r) {
   const o = { call: (r.CALL || '').toUpperCase(), date: r.QSO_DATE || '', time: r.TIME_ON || '', band: (r.BAND || adif.bandFor(r.FREQ)).toLowerCase(), mode: (r.SUBMODE || r.MODE || '').toUpperCase(), grids };
   if (r.SAT_NAME) o.sat = r.SAT_NAME.toUpperCase();
   // Left out when empty or the same as something above, to keep big logbooks small on disk.
-  const more = { id: Number(r.APP_QRZLOG_LOGID) || '', off: r.TIME_OFF, bandRx: (r.BAND_RX || '').toLowerCase(), freq: r.FREQ, freqRx: r.FREQ_RX, sent: r.RST_SENT, rcvd: r.RST_RCVD, satMode: r.SAT_MODE, name: r.NAME, comment: r.COMMENT, country: r.COUNTRY, dxcc: r.DXCC, cqz: r.CQZ };
+  const more = { id: Number(r.APP_QRZLOG_LOGID) || '', off: r.TIME_OFF, bandRx: (r.BAND_RX || '').toLowerCase(), freq: r.FREQ, freqRx: r.FREQ_RX, sent: r.RST_SENT, rcvd: r.RST_RCVD, satMode: r.SAT_MODE, name: r.NAME, comment: r.COMMENT, country: r.COUNTRY, dxcc: r.DXCC, cqz: r.CQZ,
+    me: (r.STATION_CALLSIGN || '').toUpperCase(), myGrid: r.MY_GRIDSQUARE, prop: r.PROP_MODE };
   if (r.GRIDSQUARE && r.GRIDSQUARE.length > 4) more.grid = r.GRIDSQUARE;
   if (more.bandRx === o.band) { delete more.bandRx; delete more.freqRx; }
   for (const [k, v] of Object.entries(more)) if (v) o[k] = v;

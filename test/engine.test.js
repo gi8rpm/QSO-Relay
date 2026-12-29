@@ -16,7 +16,7 @@ async function rig(t, { services = {}, handlers = {}, settings = {}, gapScale = 
   const srv = await h.mockServer(handlers);
   const d = dir || fs.mkdtempSync(path.join(os.tmpdir(), 'relay-'));
   const port = ++nextPort;
-  const urls = Object.fromEntries(['qrz', 'eqsl', 'qrzcq', 'clublog', 'hrdlog', 'hamqth', 'qo100dx', 'qrzxml', 'callbook'].map((k) => [k, `${srv.base}/${k}`]));
+  const urls = Object.fromEntries(['qrz', 'eqsl', 'qrzcq', 'clublog', 'hrdlog', 'hamqth', 'qo100dx', 'qrzxml', 'callbook', 'clublogmany'].map((k) => [k, `${srv.base}/${k}`]));
   const crypt = { enc: (s) => `x:${Buffer.from(s).toString('base64')}`, dec: (s) => Buffer.from(s.slice(2), 'base64').toString() };
   const mk = () => new Engine({ dataDir: path.join(d, 'data'), logDir: path.join(d, 'log'), programDir: path.join(d, 'prog'), urls, crypt, gapScale, mergeMs: 120 });
   const e = mk();
@@ -556,4 +556,59 @@ test('updates: repository names, notes, and the prompt to install steps', async 
   const r = await rig(t);
   assert.ok((await r.e.saveSettings({ updateRepo: 'nonsense' })).errors.length);
   await r.e.saveSettings({ updateRepo: 'https://github.com/GI8RPM/qso-relay/' }); assert.equal(r.e.settings.updateRepo, 'GI8RPM/qso-relay');
+});
+
+test('uploading many: downloaded and logged QSOs, each logbook by its own rules', async (t) => {
+  const g = (k, v) => `&lt;${k}:${v.length}&gt;${v}`;
+  const rec = (id, call, x = {}) => Object.entries({ call, qso_date: '20260101', time_on: `10${String(id).padStart(2, '0')}`, band: '13cm', band_rx: '3cm', freq: '2400.040', mode: 'MFSK', submode: 'FT4', sat_name: 'QO-100', gridsquare: 'JN19', station_callsign: 'GI8RPM', my_gridsquare: 'IO74', rst_sent: '-05', app_qrzlog_logid: String(id), ...x }).map(([k, v]) => (v ? g(k, v) : '')).join('') + '&lt;eor&gt;';
+  const book = [rec(1, 'DL1AA'), rec(2, 'DL2AA', { lotw_qsl_rcvd: 'Y' }), rec(3, 'K1AA', { band: '70cm', band_rx: '', freq: '432.04', sat_name: '' }), rec(4, 'F1AA', { station_callsign: 'GI8RPM/P' })];
+  let eqslDup = 'DL2AA';
+  const r = await rig(t, { settings: { myCall: 'GI8RPM' }, services: { qrz: { key: 'k' } }, handlers: {
+    '/qrz': (c) => (/FETCH/.test(c.body) ? [200, `RESULT=OK&COUNT=4&ADIF=${book.join('\n')}`] : okQrz()),
+    '/eqsl': (c) => { const n = (c.body.match(/<EOR>/g) || []).length; const d = c.body.includes(eqslDup) ? 1 : 0; return [200, `${d ? 'Warning: Y=2026 M=01 D=01 DL2AA 13CM FT4 Bad record: Duplicate<BR>' : ''}Result: ${n - d} out of ${n} records added<BR>`]; },
+    '/clublogmany': () => [200, 'OK'], '/clublog': () => [200, 'QSO OK'], '/qo100dx': () => [200, ''] } });
+  await r.u.send(h.logged({ call: 'EA1AA', hz: 14074000 }), r.port);
+  await h.until(() => r.e.log()[0]?.sends.qrz.state === 'sent');
+  for (const [id, v] of Object.entries({ eqsl: { user: 'u', pass: 'p' }, clublog: { email: 'e', pass: 'p', call: 'GI8RPM', api: 'a' }, qo100dx: { key: 'c' } })) r.e.saveService(id, { enabled: true, values: v });
+  await r.e.downloadBook();
+  const ids = [r.e.log()[0].id, 'qrz:1', 'qrz:2', 'qrz:3', 'qrz:4', 'qrz:999'];
+  // the simulated radio logged as M0XYZ, so three callsigns are present
+  const { plan } = r.e.uploadPlan({ ids });
+  assert.deepEqual([plan.total, plan.chosen, plan.station, plan.stale, plan.if70], [5, 3, 'GI8RPM', false, 1]);
+  assert.deepEqual(plan.stations.map((s) => s[0]).sort(), ['GI8RPM', 'GI8RPM/P', 'M0XYZ']);
+  const c = (id) => [plan.services[id].todo, plan.services[id].done, plan.services[id].skip];
+  assert.deepEqual([c('qrz'), c('eqsl'), c('qo100dx'), c('lotw')], [[0, 3, 0], [3, 0, 0], [2, 0, 1], [2, 1, 0]]);
+  assert.equal(plan.services.lotw.ready, false);
+  assert.deepEqual(r.e.uploadStart({ ids, services: ['qrz', 'eqsl', 'clublog', 'qo100dx', 'lotw'] }), { count: 8 });
+  const st = (id, s) => ((r.e.bookSends.get(id) || {})[s] || {}).state;
+  await h.until(() => ['qrz:1', 'qrz:2', 'qrz:3'].every((id) => ['sent', 'dup'].includes(st(id, 'eqsl')) && st(id, 'clublog') === 'sent') && st('qrz:2', 'qo100dx') === 'sent');
+  assert.deepEqual([st('qrz:1', 'eqsl'), st('qrz:2', 'eqsl'), st('qrz:3', 'eqsl'), st('qrz:3', 'qo100dx'), st('qrz:4', 'eqsl')], ['sent', 'dup', 'sent', undefined, undefined]);
+  assert.equal(r.srv.to('/eqsl').length, 4); // one file, then one at a time because eQSL only gave a total
+  assert.equal(r.srv.to('/clublogmany').length, 1); assert.equal(r.srv.to('/clublog').length, 0);
+  const cl = r.srv.to('/clublogmany')[0].body;
+  assert.match(cl, /name="callsign"\r\n\r\nGI8RPM/); assert.match(cl, /filename="qso-relay\.adi"/); assert.ok(!/name="clear"/.test(cl)); assert.equal((cl.match(/<EOR>/g) || []).length, 3);
+  const f = adif.parse(r.srv.to('/qo100dx')[0].body)[0];
+  assert.deepEqual([f.CALL, f.MODE, f.SUBMODE, f.PROP_MODE, f.SAT_NAME, f.SAT_MODE, f.STATION_CALLSIGN, f.MY_GRIDSQUARE, f.BAND_RX], ['DL1AA', 'MFSK', 'FT4', 'SAT', 'QO-100', 'SX', 'GI8RPM', 'IO74', '3cm']);
+  assert.match(r.e.uploadStart({ ids, services: ['eqsl'] }).error, /nothing to upload/);
+  assert.equal(r.e.log().length, 1); // downloaded QSOs stay downloaded QSOs
+  r.e.writeTxt(); assert.match(fs.readFileSync(r.e.txtFile, 'utf8'), /DL1AA.*eQSL.cc: sent.*QRZ.com: downloaded/);
+  const e2 = r.mk(); e2.load(); assert.equal(e2.bookSends.get('qrz:1').eqsl.state, 'sent');
+});
+test('uploading many: stop, old downloads, and Club Log after an outage', async (t) => {
+  let down = true;
+  const r = await rig(t, { gapScale: 0.02, settings: { myCall: 'M0XYZ' }, services: { clublog: { email: 'e', pass: 'p', call: 'M0XYZ', api: 'a' } }, handlers: { '/clublog': () => (down ? [503, 'busy'] : [200, 'QSO OK']), '/clublogmany': () => (down ? [503, 'busy'] : [200, 'OK']), '/qo100dx': () => [503, 'down'] } });
+  for (let i = 0; i < 7; i++) await r.u.send(h.logged({ call: `DL${i}AA`, on: `2026-12-28T1${i}:00:00Z`, off: `2026-12-28T1${i}:01:00Z` }), r.port);
+  await h.until(() => r.e.log().length === 7 && r.srv.calls.length);
+  down = false;
+  await h.until(() => r.e.log().every((q) => q.sends.clublog.state === 'sent'), 9000);
+  assert.ok(r.srv.to('/clublogmany').length >= 1); // the backlog went as a file
+  r.e.saveService('hrdlog', { enabled: true, values: { call: 'M0XYZ', code: 'c' } });
+  const ids = r.e.log().map((q) => q.id);
+  r.e.nextAt.hrdlog = Date.now() + 60000;
+  assert.equal(r.e.uploadStart({ ids, services: ['hrdlog'] }).count, 7);
+  assert.deepEqual(r.e.state().uploads, { hrdlog: 7 });
+  r.e.uploadStop();
+  assert.deepEqual(r.e.state().uploads, {}); assert.ok(r.e.log().every((q) => !q.sends.hrdlog && q.sends.clublog.state === 'sent'));
+  r.e.book = { at: 1, qsos: [{ id: 5, call: 'A1A', date: '20260101', time: '1000', band: '20m', mode: 'FT8', grids: [] }] }; r.e.bookById = null;
+  assert.match(r.e.uploadStart({ ids: ['qrz:5'], services: ['hrdlog'] }).error, /Download from QRZ first/);
 });

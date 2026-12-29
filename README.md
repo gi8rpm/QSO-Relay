@@ -26,7 +26,7 @@ The installer is written to `dist`. To run without installing, use `npm start`.
 - `ui/filters.js` holds the log filters
 - `src/qrzbook.js` downloads the QRZ logbook for the map
 - `src/listener.js` listens for messages and passes them on to other programs
-- `src/engine.js` keeps the log, the settings and the upload queue
+- `src/engine.js` keeps the log, the settings and the upload queue, and sorts out what the Upload to logbooks button sends
 - `ui/` is the window. `ui/merge.js` matches your QSOs with the QRZ download and is also used for log.txt
 - `build/installer.nsh` adjusts the installer
 
@@ -37,7 +37,7 @@ Your log is in Documents, in the QSO Relay folder. Settings are in `%APPDATA%\QS
 Installed copies look at the newest release in this repository and offer to update.
 
 1. Open the Actions tab on GitHub, choose Release, then Run workflow.
-2. Type the new version number, such as 1.7.1, and what is new.
+2. Type the new version number, such as 1.8.1, and what is new.
 3. A few minutes later the installer is on the Releases page. Installed copies notice within six hours, or at once with Check now in Settings.
 
 The version must be higher than the last one, and the repository must be public. To publish by hand instead, change the version in `package.json`, run `npm run dist`, make a release tagged `v` plus the version, and attach both `QSO-Relay-Setup.exe` and `latest.yml` from `dist`.
