@@ -1,7 +1,7 @@
 {
   "name": "qso-relay",
   "productName": "QSO Relay",
-  "version": "1.9.2",
+  "version": "1.9.3",
   "description": "Automatic logger for JTDX and WSJT-X with transverter and satellite correction",
   "author": "GI8RPM",
   "license": "MIT",

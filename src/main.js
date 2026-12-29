@@ -81,7 +81,7 @@ function run() {
   }
   function openPsk() {
     if (pskWin && !pskWin.isDestroyed()) { if (pskWin.isMinimized()) pskWin.restore(); pskWin.show(); pskWin.focus(); return; }
-    const w = new BrowserWindow({ width: 1100, height: 720, ...spot(engine.settings.pskBounds), minWidth: 640, minHeight: 440, show: false, icon, title: 'PSK Reporter', backgroundColor: '#12313a', autoHideMenuBar: true, webPreferences: web() });
+    const w = new BrowserWindow({ width: 1100, height: 720, ...spot(engine.settings.pskBounds), minWidth: 460, minHeight: 340, show: false, icon, title: 'PSK Reporter', backgroundColor: '#12313a', autoHideMenuBar: true, webPreferences: web() });
     pskWin = w;
     lock(w);
     w.loadFile(path.join(__dirname, '..', 'ui', 'psk.html'));

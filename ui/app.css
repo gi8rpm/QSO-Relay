@@ -257,16 +257,22 @@ i.ok{background:var(--barok)} i.open{background:var(--baropen)}
 
 /* PSK Reporter */
 .pskmain{flex:1;min-height:0;display:flex}
+.pskmain .mapwrap{min-width:120px}
+.pskmain.nolist #pskside,.pskmain.nolist #pskgrip{display:none}
+#pskgrip{flex:none;width:9px;cursor:col-resize;touch-action:none;background:var(--panel);border-left:1px solid var(--line);display:flex;align-items:center;justify-content:center}
+#pskgrip::before{content:"";width:3px;height:44px;border-radius:2px;background:var(--line)}
+#pskgrip:hover::before,#pskgrip.on::before{background:var(--lamp)}
+#pskgrip:has(+ #pskside:not(:has(.scrolls))){display:none}
 .pskpage .logbar #pskcall{flex:none;width:130px;min-width:0;text-transform:uppercase}
 .pskpage .logbar #pskcall::placeholder{text-transform:none}
 .pskpage .logbar select{width:auto;min-width:0}
 .pskerr{padding:0 24px 10px}
-#pskside{width:350px;flex:none;background:var(--panel);border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+#pskside{width:350px;flex:0 1 auto;min-width:0;container-type:inline-size;background:var(--panel);display:flex;flex-direction:column;min-height:0}
 #pskside:not(:has(.scrolls)){display:none}
-#pskside .stack2{padding:12px 16px 8px}
-#pskside .picked{padding:0 16px 4px}
+#pskside .stack2{padding:12px 12px 8px 8px}
+#pskside .picked{padding:0 12px 4px 8px}
 #pskside .picked .grow{flex:1}
-#pskside .scrolls{overflow:auto;flex:1;min-height:0;padding:0 0 10px 16px}
+#pskside .scrolls{overflow:auto;flex:1;min-height:0;padding:0 0 10px 8px}
 #pskside th{background:var(--panel)}
 #pskside td{padding:4px 10px 4px 0;font-size:14px;border-bottom-color:#2a5866}
 #pskside td.call{font-size:15px}
@@ -292,7 +298,22 @@ i.sw{display:inline-block;width:11px;height:11px;border-radius:2px;margin-right:
 #psktip{position:absolute;pointer-events:none;background:var(--glass);border:1px solid var(--line);border-radius:3px;padding:7px 11px;font-size:14px;white-space:nowrap;box-shadow:0 3px 14px #0006;z-index:2}
 #psktip[hidden],#pskempty[hidden]{display:none}
 #pskempty{position:absolute;left:24px;top:20px;max-width:380px;background:var(--panel);border:1px solid var(--line);border-radius:3px;padding:12px 16px}
-@media (max-width:860px){#pskside{width:290px}}
 @media (max-width:1150px){#tabs .long,#tabs .credit{display:none}#tabs button{padding-inline:10px}}
 #tried .conf{white-space:normal}
 #tried p{max-width:720px;overflow-wrap:anywhere}
+/* A narrow list drops the columns that matter least. */
+@container (max-width:310px){#pskside .km{display:none}#pskside .stack2{font-size:14px}}
+@container (max-width:255px){#pskside .utc{display:none}}
+@container (max-width:200px){#pskside .db{display:none}#pskside td,#pskside th{padding-right:6px}}
+@media (max-width:760px),(max-height:520px){
+  .pskpage .logbar{padding:6px 10px;gap:5px;font-size:14px}
+  .pskpage .logbar .btn,.pskpage .logbar select,.pskpage .logbar #pskcall{padding:4px 7px}
+  .pskpage .logbar #pskcall{width:92px}
+  .pskpage #pskask{gap:5px}
+  #pskkey{flex-wrap:nowrap;overflow-x:auto;padding:4px 8px;gap:0}
+  .band{padding:1px 5px;font-size:14px;flex:none}
+  #pskkey .btn{order:-1;flex:none}
+  .pskfoot{padding:4px 10px;font-size:12.5px;gap:0 14px}
+  .pskfoot .check{display:none}
+  .pskmain .mapwrap{min-width:200px}
+}

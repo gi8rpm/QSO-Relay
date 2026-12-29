@@ -89,13 +89,14 @@ const Psk = (() => {
         el('select', { id: 'pskmins', 'aria-label': 'Time', onchange: (e) => { mins = Number(e.target.value); draw(); } }, [[15, 'Last 15 minutes'], [60, 'Last hour'], [360, 'Last 6 hours'], [1440, 'Last 24 hours']].map(([n, t]) => el('option', { value: n, selected: n === mins }, t))),
         el('select', { id: 'pskmode', 'aria-label': 'Mode', onchange: (e) => { mode = e.target.value; draw(); } }),
         el('span', { class: 'grow' }), el('button', { class: 'btn', id: 'pskfit', onclick: () => { v.own = false; paint(); } }, 'Fit map'),
+        el('button', { class: 'btn', id: 'psklist', onclick: () => { size.off = !size.off; setSize(); keep(); } }, 'Hide list'),
         !alone && el('button', { class: 'btn', onclick: () => call('pskOpen') }, 'Pop out')),
       el('p', { class: 'bad pskerr', role: 'alert', hidden: true }),
-      el('div', { class: 'pskmain' }, el('div', { class: 'mapwrap' }, cv, el('div', { id: 'psktip', hidden: true }), el('div', { id: 'pskempty', hidden: true })), el('div', { id: 'pskside' })),
+      el('div', { class: 'pskmain' }, el('div', { class: 'mapwrap' }, cv, el('div', { id: 'psktip', hidden: true }), el('div', { id: 'pskempty', hidden: true })), grip(), el('div', { id: 'pskside' })),
       el('div', { id: 'pskkey', role: 'group', 'aria-label': 'Colour of each band' }),
       el('div', { class: 'pskfoot' }, el('span', { id: 'pskstate', role: 'status' }), check_(),
         el('span', { class: 'grow' }), el('span', { class: 'soft' }, 'Reports from ', link('psk', 'PSK Reporter'), ' by Philip Gladstone, N1DQ. ', link('pskmqtt', 'Live feed'), ' by Tom Fanning, M0LTE.'))));
-    pointer(cv);
+    pointer(cv); setSize();
     watching = new ResizeObserver(() => { fitted = ''; paint(); }); watching.observe(cv);
     load();
     timers = [setInterval(() => call('pskSeen'), 60000), setInterval(draw, 30000)];
@@ -183,9 +184,9 @@ const Psk = (() => {
     const place = sel && places.get(sel);
     box.replaceChildren(el('div', { class: 'stack2' }, ...head),
       place ? el('div', { class: 'row picked' }, el('b', {}, sel), el('span', { class: 'grow' }), el('button', { class: 'btn quiet', onclick: () => { sel = null; draw(); } }, 'Show all')) : '',
-      shown.length ? el('div', { class: 'scrolls' }, el('table', {}, el('thead', {}, el('tr', {}, ['UTC', 'Call', 'Band', 'dB', 'km'].map((t, i) => el('th', { class: i > 2 ? 'r' : '' }, t)))),
+      shown.length ? el('div', { class: 'scrolls' }, el('table', {}, el('thead', {}, el('tr', {}, ['UTC', 'Call', 'Band', 'dB', 'km'].map((t, i) => el('th', { class: ['utc', '', '', 'r db', 'r km'][i] }, t)))),
         el('tbody', {}, rows.map((s) => el('tr', { title: `${s.tx ? `${s.o} heard ${info.call}` : `${info.call} heard ${s.o}`}, ${s.m || 'mode not given'}, ${ago(s.t)}`, onclick: () => { sel = sel === s.g ? null : s.g; draw(); } },
-          el('td', {}, hhmm(s.t)), el('td', { class: 'call' }, dir(s.tx), el('button', { title: `Show reports for ${s.o}`, onclick: (e) => { e.stopPropagation(); look(s.o); } }, s.o)), el('td', {}, el('i', { class: 'sw', style: `background:${colour(s.b)}` }), s.b || '?'), el('td', { class: 'r' }, db(s)), el('td', { class: 'r' }, dist(s) === null ? '' : num(dist(s)))))))) : '');
+          el('td', { class: 'utc' }, hhmm(s.t)), el('td', { class: 'call' }, dir(s.tx), el('button', { title: `Show reports for ${s.o}`, onclick: (e) => { e.stopPropagation(); look(s.o); } }, s.o)), el('td', {}, el('i', { class: 'sw', style: `background:${colour(s.b)}` }), s.b || '?'), el('td', { class: 'r db' }, db(s)), el('td', { class: 'r km' }, dist(s) === null ? '' : num(dist(s)))))))) : '');
     if ($('.scrolls', box)) $('.scrolls', box).scrollTop = top;
   }
 
@@ -256,6 +257,29 @@ const Psk = (() => {
     for (const p of places.values()) { const d = Math.hypot((p.at[0] - v.x) * k + r.width / 2 - (e.clientX - r.left), (v.y - p.at[1]) * k + r.height / 2 - (e.clientY - r.top)); if (d < far) { far = d; best = p.g; } }
     return best;
   }
+  /* ---- the list's size: drag its left edge, or hide it ---- */
+  const MIN = 130; const FULL = 350;
+  let size = { w: FULL, off: false };
+  try { const x = JSON.parse(localStorage.getItem('pskList')); if (x && x.w >= MIN && x.w < 2000) size = { w: x.w, off: !!x.off }; } catch { /* start with the usual size */ }
+  const keep = () => { try { localStorage.setItem('pskList', JSON.stringify(size)); } catch { /* only for this visit then */ } };
+  function setSize(w) {
+    const room = q('.pskmain').clientWidth;
+    if (w !== undefined) { size.off = w < MIN - 50; if (!size.off) size.w = Math.round(Math.max(MIN, Math.min(w, Math.max(MIN, room - 160)))); }
+    q('.pskmain').classList.toggle('nolist', size.off);
+    q('#pskside').style.width = `${size.w}px`;
+    q('#pskgrip').setAttribute('aria-valuenow', size.w);
+    q('#psklist').textContent = size.off ? 'Show list' : 'Hide list';
+  }
+  function grip() {
+    const g = el('div', { id: 'pskgrip', role: 'separator', tabindex: '0', 'aria-orientation': 'vertical', 'aria-label': 'Width of the list', 'aria-valuemin': MIN, title: 'Drag to change the width. Double-click for the usual width.' });
+    let from = null;
+    g.onpointerdown = (e) => { from = [e.clientX, q('#pskside').offsetWidth]; g.setPointerCapture(e.pointerId); g.classList.add('on'); e.preventDefault(); };
+    g.onpointermove = (e) => { if (from) setSize(from[1] + from[0] - e.clientX); };
+    g.onpointerup = g.onpointercancel = () => { if (!from) return; from = null; g.classList.remove('on'); keep(); };
+    g.ondblclick = () => { setSize(FULL); keep(); };
+    g.onkeydown = (e) => { const d = { ArrowLeft: 20, ArrowRight: -20 }[e.key]; if (d) { e.preventDefault(); setSize(Math.max(MIN, size.w + d)); keep(); } };
+    return g;
+  }
   let mouse = [0, 0];
   function tip() {
     const t = q('#psktip'); const p = hover && places.get(hover);
@@ -263,7 +287,7 @@ const Psk = (() => {
     if (!p) return;
     const list = [...p.calls.values()]; const e = ENTITY.get(list[0].a);
     t.replaceChildren(...list.slice(0, 7).map((s) => el('div', {}, el('i', { class: 'sw', style: `background:${colour(s.b)}` }), el('b', {}, s.o), ` ${[s.b, s.m, db(s) && `${db(s)} dB`].filter(Boolean).join(', ')}`, el('span', { class: 'soft' }, ` ${ago(s.t)}`))),
-      list.length > 7 ? el('div', { class: 'soft' }, `And ${list.length - 7} more. Click to list them.`) : '',
+      list.length > 7 ? el('div', { class: 'soft' }, `And ${list.length - 7} more.${size.off ? '' : ' Click to list them.'}`) : '',
       el('div', { class: 'soft' }, [e && e.name, p.g, dist(list[0]) !== null && `${num(dist(list[0]))} km`].filter(Boolean).join(', ')));
     const w = q('.mapwrap'); const x = mouse[0] + 16; const y = mouse[1] + 14;
     t.style.left = `${Math.max(4, x + t.offsetWidth > w.clientWidth ? mouse[0] - t.offsetWidth - 12 : x)}px`; t.style.top = `${Math.max(4, Math.min(y, w.clientHeight - t.offsetHeight - 6))}px`;
