@@ -1,0 +1,49 @@
+# Builds the Windows installer and publishes it as a release.
+# Run it from the Actions tab: choose Release, Run workflow, and type the new version number.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: New version number, such as 1.7.1
+        required: true
+      notes:
+        description: What is new (people see this in the app)
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ inputs.version }}
+      NOTES: ${{ inputs.notes }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check the version number
+        run: |
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The version must look like 1.7.1, without a v"
+            exit 1
+          fi
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm ci
+      - name: Set the version and where to look for updates
+        run: |
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+          npm pkg set updateRepo="$GITHUB_REPOSITORY"
+      - run: npm test
+      - run: npm run dist
+      - name: Publish the release
+        run: |
+          gh release create "v$VERSION" dist/QSO-Relay-Setup.exe dist/latest.yml \
+            --target "$GITHUB_SHA" --title "QSO Relay $VERSION" --notes "${NOTES:-QSO Relay $VERSION}" --latest
