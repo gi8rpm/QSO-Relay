@@ -611,7 +611,7 @@ function drawSettings() {
 }
 
 /* ---- map ---- */
-const view = { x: 0, y: 25, z: 1.4 };
+const view = { x: 0, y: Geo.my(25), z: 1.4 };
 const MAPCOL = { ok: '#6fdc95', worked: '#ffb83d', heard: '#f3efe0' };
 let book = { at: 0, qsos: [] }; // the downloaded QRZ logbook
 let progress = null; // QSOs so far while downloading
@@ -643,23 +643,14 @@ function drawMap() {
   const cv = el('canvas', { 'aria-label': 'Map of worked and heard grid squares', role: 'img' });
   const key = (style, t) => el('span', {}, el('i', { style }), t);
   $('#view').replaceChildren(el('div', { class: 'logwrap' }, el('div', { class: 'logbar', id: 'mapbar' }), el('div', { class: 'mapwrap' }, cv,
-    el('div', { class: 'key' }, key(`background:${MAPCOL.ok}`, 'Confirmed'), key(`background:${MAPCOL.worked}`, 'Worked'), key(`border:2px solid ${MAPCOL.heard}`, 'Heard now'), key('background:#f3efe0;border-radius:50%', 'You')),
+    el('div', { class: 'key' }, key(`background:${MAPCOL.ok}`, 'Confirmed'), key(`background:${MAPCOL.worked}`, 'Worked'), key(`border:2px solid ${MAPCOL.heard}`, 'Heard now'), key('background:#f3efe0;border-radius:50%', 'You')), Geo.credit(),
     el('div', { id: 'gridinfo' }), el('div', { id: 'dxlist' }))));
   drawMapBar(); drawDxList(); drawGridInfo();
   let drag = null;
   cv.onpointerdown = (e) => { drag = [e.clientX, e.clientY, view.x, view.y, false]; cv.setPointerCapture(e.pointerId); };
-  cv.onpointermove = (e) => { if (!drag) return; const k = scale(cv); if (Math.hypot(e.clientX - drag[0], e.clientY - drag[1]) > 4) drag[4] = true; view.x = drag[2] - (e.clientX - drag[0]) / k; view.y = drag[3] + (e.clientY - drag[1]) / k; paintMap(); };
+  cv.onpointermove = (e) => { if (!drag) return; if (Math.hypot(e.clientX - drag[0], e.clientY - drag[1]) > 4) drag[4] = true; Geo.drag(view, drag, e, Geo.scale(cv, view)); paintMap(); };
   cv.onpointerup = (e) => { if (drag && !drag[4]) pickGrid(cv, e); drag = null; };
-  cv.onwheel = (e) => {
-    e.preventDefault();
-    const r = cv.getBoundingClientRect();
-    const dx = e.clientX - r.left - r.width / 2; const dy = e.clientY - r.top - r.height / 2;
-    const k0 = scale(cv);
-    view.z = Math.min(24, Math.max(1, view.z * (e.deltaY < 0 ? 1.2 : 1 / 1.2)));
-    const k1 = scale(cv);
-    view.x += dx / k0 - dx / k1; view.y -= dy / k0 - dy / k1;
-    paintMap();
-  };
+  cv.onwheel = (e) => { e.preventDefault(); Geo.wheel(cv, view, e); paintMap(); };
   new ResizeObserver(() => paintMap()).observe(cv);
 }
 function drawMapBar() {
@@ -703,11 +694,9 @@ async function getBook(everything) {
   drawFilters(); drawPanel(); drawRows(); drawMapBar(); drawGridInfo(); drawDxList(); paintMap();
 }
 function pickGrid(cv, e) {
-  const r = cv.getBoundingClientRect(); const k = scale(cv);
-  const lon = view.x + (e.clientX - r.left - r.width / 2) / k; const lat = view.y - (e.clientY - r.top - r.height / 2) / k;
-  if (Math.abs(lon) >= 180 || Math.abs(lat) >= 90) return;
+  const r = cv.getBoundingClientRect(); const p = Geo.project(cv, view); const px = e.clientX - r.left; const py = e.clientY - r.top;
   let best = null; let far = 9; // small squares are easier to hit with a little tolerance, in pixels
-  for (const g of cells.keys()) { const [x, y] = gridBox(g); const d = Math.hypot(Math.max(x - lon, 0, lon - x - 2) * k, Math.max(y - lat, 0, lat - y - 1) * k); if (d < far) { far = d; best = g; } }
+  for (const g of cells.keys()) { const [x, y] = gridBox(g); const d = Math.hypot(Math.max(p.X(x) - px, 0, px - p.X(x + 2)), Math.max(p.Y(y + 1) - py, 0, py - p.Y(y))); if (d < far) { far = d; best = g; } }
   gridSel = best;
   if (best && dxOpen) { dxOpen = false; entitySel = 0; drawMapBar(); drawDxList(); }
   drawGridInfo(); paintMap();
@@ -729,7 +718,7 @@ function drawDxList() {
 }
 function showEntity(e) {
   entitySel = entitySel === e.code ? 0 : e.code;
-  if (entitySel) { view.x = e.lon; view.y = e.lat; view.z = Math.max(view.z, 3.5); }
+  if (entitySel) { view.x = e.lon; view.y = Geo.my(e.lat); view.z = Math.max(view.z, 3.5); }
   drawDxList(); paintMap();
 }
 function drawGridInfo() {
@@ -743,41 +732,17 @@ function drawGridInfo() {
     el('table', {}, el('tbody', {}, list.slice(0, 50).map((q) => el('tr', {}, el('td', { class: 'call' }, q.call), el('td', {}, q.date.length === 8 ? niceDate(q.date) : ''), el('td', {}, q.sat || q.band), el('td', {}, q.mode), el('td', { class: 'ok', title: q.ok ? 'Confirmed' : '' }, q.ok ? '✓' : ''))))),
     ...(list.length > 50 ? [el('p', { class: 'soft' }, `And ${list.length - 50} more.`)] : []));
 }
-const scale = (cv) => Math.max(cv.clientWidth / 360, cv.clientHeight / 180) * view.z;
 function paintMap() {
   const cv = $('#view canvas');
   if (!cv || !cv.clientWidth) return;
   if (!cells) buildCells();
-  const dpr = window.devicePixelRatio || 1;
-  const w = cv.clientWidth; const hgt = cv.clientHeight;
-  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(hgt * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(hgt * dpr); }
-  const c = cv.getContext('2d');
-  const k = scale(cv);
-  const halfX = w / 2 / k; const halfY = hgt / 2 / k;
-  view.x = Math.max(-180 + halfX, Math.min(180 - halfX, view.x));
-  view.y = Math.max(-90 + halfY, Math.min(90 - halfY, view.y));
-  const X = (lon) => (lon - view.x) * k + w / 2; const Y = (lat) => (view.y - lat) * k + hgt / 2;
-  c.setTransform(dpr, 0, 0, dpr, 0, 0);
-  c.fillStyle = '#12313a'; c.fillRect(0, 0, w, hgt);
-  c.fillStyle = '#2a5f6e';
-  for (const ring of window.LAND) { c.beginPath(); ring.forEach(([x, y], i) => (i ? c.lineTo(X(x), Y(y)) : c.moveTo(X(x), Y(y)))); c.closePath(); c.fill(); }
-  c.lineWidth = 1;
-  if (k >= 14) { // close enough to show every square
-    c.strokeStyle = '#ffffff10'; c.beginPath();
-    for (let x = -180; x <= 180; x += 2) { c.moveTo(X(x), 0); c.lineTo(X(x), hgt); }
-    for (let y = -90; y <= 90; y++) { c.moveTo(0, Y(y)); c.lineTo(w, Y(y)); }
-    c.stroke();
-  }
-  const box = (x, y) => [X(x), Y(y + 1), Math.max(3, 2 * k), Math.max(3, k)];
-  for (const [g, s] of cells) { const [x, y] = gridBox(g); c.fillStyle = s.ok ? MAPCOL.ok : MAPCOL.worked; c.globalAlpha = entitySel && !s.dx.has(entitySel) ? 0.2 : 0.88; c.fillRect(...box(x, y)); c.globalAlpha = 1; if (k >= 6) { c.strokeStyle = '#12313a'; c.strokeRect(...box(x, y)); } }
-  c.strokeStyle = '#ffffff2a'; c.beginPath();
-  for (let x = -180; x <= 180; x += 20) { c.moveTo(X(x), 0); c.lineTo(X(x), hgt); }
-  for (let y = -90; y <= 90; y += 10) { c.moveTo(0, Y(y)); c.lineTo(w, Y(y)); }
-  c.stroke();
+  const { c, k, X, Y } = Geo.paint(cv, view, paintMap);
+  const box = (x, y) => [X(x), Y(y + 1), Math.max(3, 2 * k), Math.max(3, Y(y) - Y(y + 1))];
+  for (const [g, s] of cells) { const [x, y] = gridBox(g); c.fillStyle = s.ok ? MAPCOL.ok : MAPCOL.worked; c.globalAlpha = entitySel && !s.dx.has(entitySel) ? 0.2 : k >= 14 ? 0.5 : 0.72; c.fillRect(...box(x, y)); c.globalAlpha = 1; if (k >= 6) { c.strokeStyle = '#12313a'; c.strokeRect(...box(x, y)); } }
   c.textAlign = 'center';
   if (k < 14) { c.fillStyle = '#f3efe0bb'; c.font = '500 13px "Barlow Semi Condensed", sans-serif'; c.strokeStyle = '#12313a99'; c.lineWidth = 3; for (let i = 0; i < 18; i++) for (let j = 0; j < 18; j++) { const t = String.fromCharCode(65 + i, 65 + j); c.strokeText(t, X(i * 20 - 170), Y(j * 10 - 85) + 4); c.fillText(t, X(i * 20 - 170), Y(j * 10 - 85) + 4); } } else {
-    c.fillStyle = '#10272e'; c.font = '600 12px "Barlow Semi Condensed", sans-serif';
-    for (const g of cells.keys()) { const [x, y] = gridBox(g); c.fillText(g, X(x + 1), Y(y + 0.5) + 4); }
+    c.fillStyle = '#fff'; c.strokeStyle = '#10272ecc'; c.lineWidth = 3; c.font = '600 13px "Barlow Semi Condensed", sans-serif';
+    for (const g of cells.keys()) { const [x, y] = gridBox(g); c.strokeText(g, X(x + 1), Y(y + 0.5) + 4); c.fillText(g, X(x + 1), Y(y + 0.5) + 4); }
   }
   const now = Date.now();
   for (const h of S.heard) { if (now - h.at > 900000) continue; const [x, y] = gridBox(h.grid); c.strokeStyle = MAPCOL.heard; c.lineWidth = 2; c.strokeRect(...box(x, y)); if (k >= 14) { c.fillStyle = MAPCOL.heard; c.font = '500 12px "Barlow Semi Condensed", sans-serif'; c.strokeStyle = '#12313a'; c.lineWidth = 4; c.strokeText(h.call, X(x + 1), Y(y) + 13); c.fillText(h.call, X(x + 1), Y(y) + 13); } }

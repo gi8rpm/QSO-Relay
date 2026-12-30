@@ -198,7 +198,7 @@ aside dd{margin:0;overflow-wrap:anywhere}
 @media (max-width:1120px){.pathfoot{flex-wrap:wrap}#pathmsg{max-width:100%;flex:1 1 auto}#qso{order:3;flex-basis:100%}}
 
 /* DXCC list on the map */
-#dxlist{position:absolute;right:24px;top:16px;bottom:18px;width:330px;background:var(--panel);border:1px solid var(--line);border-radius:3px;padding:10px 14px;display:flex;flex-direction:column}
+#dxlist{position:absolute;right:24px;top:16px;bottom:44px;width:330px;background:var(--panel);border:1px solid var(--line);border-radius:3px;padding:10px 14px;display:flex;flex-direction:column}
 #dxlist[hidden]{display:none}
 #dxlist .scrolls{overflow:auto;flex:1;min-height:0;margin:0 -14px}
 .btn[aria-pressed=true]{border-color:var(--lamp)}
@@ -317,3 +317,9 @@ i.sw{display:inline-block;width:11px;height:11px;border-radius:2px;margin-right:
   .pskfoot .check{display:none}
   .pskmain .mapwrap{min-width:200px}
 }
+
+/* Choice of map and its credit */
+.mapchip{position:absolute;right:0;bottom:0;display:flex;align-items:center;gap:8px;max-width:100%;background:#12313ae6;padding:3px 9px 3px 4px;font-size:13px;border-top-left-radius:3px}
+.mapchip select{width:auto;border-color:transparent;padding:1px 4px;font-size:13px}
+.mapchip .from{white-space:nowrap}
+@media (max-width:760px){.mapchip{flex-wrap:wrap;gap:0 6px;font-size:12px}.mapchip select{font-size:12px}}

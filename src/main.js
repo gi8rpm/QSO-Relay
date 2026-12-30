@@ -1,9 +1,10 @@
 'use strict';
 const path = require('node:path');
-const { app, BrowserWindow, ipcMain, Menu, Tray, dialog, safeStorage, shell, net, nativeImage, screen } = require('electron');
+const { app, protocol, BrowserWindow, ipcMain, Menu, Tray, dialog, safeStorage, shell, net, nativeImage, screen } = require('electron');
 const { Engine } = require('./engine');
 const { Updater } = require('./updater');
 
+protocol.registerSchemesAsPrivileged([{ scheme: 'osm', privileges: { standard: true, secure: true } }]); // map pictures, see mapTiles()
 app.setAppUserModelId('com.qsorelay.app');
 if (!app.requestSingleInstanceLock()) app.quit();
 else run();
@@ -19,6 +20,7 @@ function run() {
   let stopped = false;
   let updates = null;
   const icon = path.join(__dirname, '..', 'ui', 'icon.png');
+  const dev = !app.isPackaged && process.env.QSO_RELAY_DEV ? JSON.parse(process.env.QSO_RELAY_DEV) : {};
 
   // Passwords and keys are encrypted with the Windows account (DPAPI) before they touch the disk.
   const crypt = {
@@ -91,6 +93,22 @@ function run() {
     post('psk-window', true);
   }
 
+  // Map pictures come through here so that every request says which program is asking, as OpenStreetMap
+  // requires. Chromium's own cache keeps them for as long as the server says, and an old one is used offline.
+  function mapTiles() {
+    const from = dev.urls && dev.urls.tiles ? dev.urls.tiles : 'https://tile.openstreetmap.org';
+    const headers = { 'User-Agent': `QSORelay/${app.getVersion()} (+https://github.com/gi8rpm/QSO-Relay)` };
+    protocol.handle('osm', async (req) => {
+      const m = /^osm:\/\/tile\/(\d{1,2})\/(\d{1,6})\/(\d{1,6})\.png$/.exec(req.url);
+      if (!m || Number(m[1]) > 19 || Number(m[2]) >= 2 ** m[1] || Number(m[3]) >= 2 ** m[1]) return new Response('', { status: 404 });
+      const get = (cache) => net.fetch(`${from}/${m[1]}/${m[2]}/${m[3]}.png`, { headers, cache, credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(20000) });
+      let res = null;
+      try { res = await get('default'); } catch { try { res = await get('force-cache'); } catch { /* no internet and never seen */ } }
+      if (!res || !res.ok || !/^image\//.test(res.headers.get('content-type') || '')) return new Response('', { status: 502 });
+      return new Response(res.body, { headers: { 'content-type': 'image/png' } });
+    });
+  }
+
   function applyShell() {
     const s = engine.settings;
     if (s.tray && !tray) {
@@ -102,7 +120,6 @@ function run() {
     if (process.platform === 'win32' && app.isPackaged) app.setLoginItemSettings({ openAtLogin: !!s.startup, args: s.tray ? ['--hidden'] : [] });
   }
 
-  const dev = !app.isPackaged && process.env.QSO_RELAY_DEV ? JSON.parse(process.env.QSO_RELAY_DEV) : {};
   const api = {
     updates: () => updates.view(),
     updateCheck: () => updates.check(true),
@@ -114,7 +131,7 @@ function run() {
     pskWatch: (call) => engine.psk.watch(call),
     pskOpen: () => openPsk(),
     pskClose: () => { if (pskWin && !pskWin.isDestroyed()) pskWin.close(); show(); },
-    openSite: (id) => { const u = { psk: 'https://pskreporter.info/', pskmqtt: 'http://mqtt.pskreporter.info/' }[id]; if (u) shell.openExternal(u); },
+    openSite: (id) => { const u = { psk: 'https://pskreporter.info/', pskmqtt: 'http://mqtt.pskreporter.info/', osm: 'https://www.openstreetmap.org/copyright' }[id]; if (u) shell.openExternal(u); },
     lookupStart: () => ({ call: lookCall, auto: engine.settings.lookupAuto, top: engine.settings.lookupTop }),
     lookup: (call) => engine.lookup(call),
     worked: (call, dxcc) => engine.worked(call, dxcc),
@@ -161,6 +178,7 @@ function run() {
     Menu.setApplicationMenu(null);
     const logDir = dev.logDir || path.join(app.getPath('documents'), 'QSO Relay');
     engine = new Engine({ dataDir: app.getPath('userData'), logDir, programDir: app.isPackaged ? path.dirname(app.getPath('exe')) : dev.programDir || '', version: app.getVersion(), crypt, urls: dev.urls || {}, fetch: (u, o) => net.fetch(u, o) });
+    mapTiles();
     const early = [];
     engine.on('notice', (n) => (win ? post('notice', n) : early.push(n)));
     engine.on('state', (s) => post('state', s));

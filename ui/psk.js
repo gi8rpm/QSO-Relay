@@ -41,11 +41,10 @@ const Psk = (() => {
   let sel = null; // place picked on the map
   let hover = null;
   let places = new Map(); let shown = [];
-  const v = { x: 0, y: 25, z: 1, own: false }; // own: the user has moved the map
+  const v = { x: 0, y: Geo.my(25), z: 1, own: false }; // own: the user has moved the map
   let timers = []; let queued = false; let watching = null;
   const q = (s) => host && $(s, host);
 
-  const scale = (cv) => Math.max(cv.clientWidth / 360, cv.clientHeight / 180) * v.z;
   // Applies the choices and groups what is left by place.
   function sift() {
     const from = Date.now() - mins * 60000;
@@ -92,7 +91,7 @@ const Psk = (() => {
         el('button', { class: 'btn', id: 'psklist', onclick: () => { size.off = !size.off; setSize(); keep(); } }, 'Hide list'),
         !alone && el('button', { class: 'btn', onclick: () => call('pskOpen') }, 'Pop out')),
       el('p', { class: 'bad pskerr', role: 'alert', hidden: true }),
-      el('div', { class: 'pskmain' }, el('div', { class: 'mapwrap' }, cv, el('div', { id: 'psktip', hidden: true }), el('div', { id: 'pskempty', hidden: true })), grip(), el('div', { id: 'pskside' })),
+      el('div', { class: 'pskmain' }, el('div', { class: 'mapwrap' }, cv, el('div', { id: 'psktip', hidden: true }), el('div', { id: 'pskempty', hidden: true }), Geo.credit()), grip(), el('div', { id: 'pskside' })),
       el('div', { id: 'pskkey', role: 'group', 'aria-label': 'Colour of each band' }),
       el('div', { class: 'pskfoot' }, el('span', { id: 'pskstate', role: 'status' }), check_(),
         el('span', { class: 'grow' }), el('span', { class: 'soft' }, 'Reports from ', link('psk', 'PSK Reporter'), ' by Philip Gladstone, N1DQ. ', link('pskmqtt', 'Live feed'), ' by Tom Fanning, M0LTE.'))));
@@ -194,42 +193,30 @@ const Psk = (() => {
   let fitted = '';
   function fit(cv) {
     if (v.own) return;
-    const pts = [...places.values()].map((p) => p.at); const h = homeGrid(); if (h) pts.push(point(h));
+    const pts = [...places.values()].map((p) => p.at); const h = homeGrid(); if (h) pts.push(point(h)); pts.forEach((p, i) => { pts[i] = [p[0], Geo.my(p[1])]; });
     const sig = `${pts.length ? [0, 1].flatMap((i) => [Math.min(...pts.map((p) => p[i])), Math.max(...pts.map((p) => p[i]))]) : ''} ${cv.clientWidth} ${cv.clientHeight}`;
     if (sig === fitted) return;
     fitted = sig;
-    if (!pts.length) { v.x = 0; v.y = 25; v.z = 1; return; }
+    if (!pts.length) { v.x = 0; v.y = Geo.my(25); v.z = 1; return; }
     const [x0, x1, y0, y1] = [0, 1].flatMap((i) => [Math.min(...pts.map((p) => p[i])), Math.max(...pts.map((p) => p[i]))]);
-    const k = Math.min((cv.clientWidth - 90) / Math.max(x1 - x0, 50), (cv.clientHeight - 90) / Math.max(y1 - y0, 25));
-    v.z = Math.max(1, Math.min(12, k / Math.max(cv.clientWidth / 360, cv.clientHeight / 180)));
+    const k = Math.min((cv.clientWidth - 90) / Math.max(x1 - x0, 50), (cv.clientHeight - 90) / Math.max(y1 - y0, 30));
+    v.z = Math.max(1, Math.min(12, (k * 360) / Math.max(cv.clientWidth, cv.clientHeight)));
     v.x = (x0 + x1) / 2; v.y = (y0 + y1) / 2;
   }
   function paint() {
     const cv = q('canvas');
     if (!cv || !cv.clientWidth) return;
     fit(cv);
-    const dpr = window.devicePixelRatio || 1; const w = cv.clientWidth; const hgt = cv.clientHeight;
-    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(hgt * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(hgt * dpr); }
-    const c = cv.getContext('2d'); const k = scale(cv);
-    const halfX = w / 2 / k; const halfY = hgt / 2 / k;
-    v.x = Math.max(-180 + halfX, Math.min(180 - halfX, v.x)); v.y = Math.max(-90 + halfY, Math.min(90 - halfY, v.y));
-    const X = (lon) => (lon - v.x) * k + w / 2; const Y = (lat) => (v.y - lat) * k + hgt / 2;
-    c.setTransform(dpr, 0, 0, dpr, 0, 0);
-    c.fillStyle = '#12313a'; c.fillRect(0, 0, w, hgt);
-    c.fillStyle = '#25515e';
-    for (const ring of window.LAND) { c.beginPath(); ring.forEach(([x, y], i) => (i ? c.lineTo(X(x), Y(y)) : c.moveTo(X(x), Y(y)))); c.closePath(); c.fill(); }
-    c.strokeStyle = '#ffffff14'; c.lineWidth = 1; c.beginPath();
-    for (let x = -180; x <= 180; x += 20) { c.moveTo(X(x), 0); c.lineTo(X(x), hgt); }
-    for (let y = -90; y <= 90; y += 10) { c.moveTo(0, Y(y)); c.lineTo(w, Y(y)); }
-    c.stroke();
+    const { c, X, Y, w, h: hgt, light } = Geo.paint(cv, v, paint);
     const home = homeGrid(); const from = home && point(home);
     const list = [...places.values()].sort((a, b) => a.t - b.t); // newest on top
     if (from) for (const p of list.slice(-1200)) {
       if (!p.path) p.path = arc(p.home ? point(p.home) : from, p.at);
       c.strokeStyle = colour(p.bands.keys().next().value); c.lineWidth = sel === p.g ? 2.5 : 1.3; c.globalAlpha = sel ? (sel === p.g ? 1 : 0.1) : 0.5;
-      c.beginPath(); let last = null;
-      for (const [x, y] of p.path) { if (last === null || Math.abs(x - last) > 180) c.moveTo(X(x), Y(y)); else c.lineTo(X(x), Y(y)); last = x; }
-      c.stroke();
+      const path = new Path2D(); let last = null;
+      for (const [x, y] of p.path) { if (last === null || Math.abs(x - last) > 180) path.moveTo(X(x), Y(y)); else path.lineTo(X(x), Y(y)); last = x; }
+      if (light) { const col = c.strokeStyle; const lw = c.lineWidth; const al = c.globalAlpha; c.strokeStyle = '#0c242b'; c.lineWidth = lw + 1.6; c.globalAlpha = al * 0.7; c.stroke(path); c.strokeStyle = col; c.lineWidth = lw; c.globalAlpha = Math.min(1, al * 1.8); } // pale colours need an edge on the light map
+      c.stroke(path);
     }
     for (const p of list) {
       const x = X(p.at[0]); const y = Y(p.at[1]);
@@ -253,8 +240,8 @@ const Psk = (() => {
     if (!sel) for (const p of list.slice(-150).reverse()) label(p.calls.values().next().value.o, X(p.at[0]), Y(p.at[1]));
   }
   function nearest(cv, e) {
-    const r = cv.getBoundingClientRect(); const k = scale(cv); let best = null; let far = 12;
-    for (const p of places.values()) { const d = Math.hypot((p.at[0] - v.x) * k + r.width / 2 - (e.clientX - r.left), (v.y - p.at[1]) * k + r.height / 2 - (e.clientY - r.top)); if (d < far) { far = d; best = p.g; } }
+    const r = cv.getBoundingClientRect(); const { X, Y } = Geo.project(cv, v); let best = null; let far = 12;
+    for (const p of places.values()) { const d = Math.hypot(X(p.at[0]) - (e.clientX - r.left), Y(p.at[1]) - (e.clientY - r.top)); if (d < far) { far = d; best = p.g; } }
     return best;
   }
   /* ---- the list's size: drag its left edge, or hide it ---- */
@@ -297,16 +284,12 @@ const Psk = (() => {
     cv.onpointerdown = (e) => { drag = [e.clientX, e.clientY, v.x, v.y, false]; cv.setPointerCapture(e.pointerId); };
     cv.onpointermove = (e) => {
       const r = cv.getBoundingClientRect(); mouse = [e.clientX - r.left, e.clientY - r.top];
-      if (drag) { const k = scale(cv); if (Math.hypot(e.clientX - drag[0], e.clientY - drag[1]) > 4) drag[4] = true; if (!drag[4]) return; v.own = true; v.x = drag[2] - (e.clientX - drag[0]) / k; v.y = drag[3] + (e.clientY - drag[1]) / k; hover = null; paint(); tip(); return; }
+      if (drag) { if (Math.hypot(e.clientX - drag[0], e.clientY - drag[1]) > 4) drag[4] = true; if (!drag[4]) return; v.own = true; Geo.drag(v, drag, e, Geo.scale(cv, v)); hover = null; paint(); tip(); return; }
       const h = nearest(cv, e); cv.style.cursor = h ? 'pointer' : ''; if (h !== hover) { hover = h; paint(); } tip();
     };
     cv.onpointerup = (e) => { if (drag && !drag[4]) { const h = nearest(cv, e); sel = h === sel ? null : h; draw(); } drag = null; };
     cv.onpointerleave = () => { hover = null; paint(); tip(); };
-    cv.onwheel = (e) => {
-      e.preventDefault(); const r = cv.getBoundingClientRect(); const dx = e.clientX - r.left - r.width / 2; const dy = e.clientY - r.top - r.height / 2; const k0 = scale(cv);
-      v.own = true; v.z = Math.min(40, Math.max(1, v.z * (e.deltaY < 0 ? 1.2 : 1 / 1.2)));
-      const k1 = scale(cv); v.x += dx / k0 - dx / k1; v.y -= dy / k0 - dy / k1; paint();
-    };
+    cv.onwheel = (e) => { e.preventDefault(); v.own = true; Geo.wheel(cv, v, e); paint(); };
   }
   return { mount, unmount, event, paint, setPopped: (p) => { popped = p; } };
 })();
