@@ -323,3 +323,33 @@ i.sw{display:inline-block;width:11px;height:11px;border-radius:2px;margin-right:
 .mapchip select{width:auto;border-color:transparent;padding:1px 4px;font-size:13px}
 .mapchip .from{white-space:nowrap}
 @media (max-width:760px){.mapchip{flex-wrap:wrap;gap:0 6px;font-size:12px}.mapchip select{font-size:12px}}
+
+/* Home */
+#home{flex:1}
+.hometop{align-items:center;gap:16px;margin-bottom:14px}
+.hometop .grow,.homehead .grow{flex:1}
+#home .figs{gap:8px;margin:8px 0 14px -10px}
+button.fig{background:none;border:0;border-radius:3px;padding:6px 10px;text-align:left;cursor:pointer;min-width:128px;flex:1 0 auto}
+button.fig:hover{background:#183b46}
+.fig .sub{white-space:nowrap}
+.homegrid{display:grid;grid-template-columns:minmax(0,1.9fr) minmax(250px,1fr);gap:28px 48px;border-top:1px solid var(--line);padding-top:16px}
+.homegrid .empty{padding-top:0}
+.homeside{display:flex;flex-direction:column;gap:22px;min-width:0}
+.homehead{display:flex;align-items:center;gap:14px;margin-bottom:8px;min-height:30px}
+.homehead select{width:auto;padding:3px 8px}
+.homehead #homesay{flex:1;text-align:right}
+.cols{display:flex;gap:2px;height:120px}
+.cols.months{gap:10px}
+.col{flex:1 1 0;min-width:0;display:flex;flex-direction:column;background:none;border:0;padding:0;cursor:pointer}
+.col .rise{flex:1;display:flex;align-items:flex-end;justify-content:center;border-bottom:1px solid var(--line)}
+.col i{display:block;width:100%;max-width:30px;background:var(--lamp);border-radius:4px 4px 0 0}
+.col:hover .rise{background:#183b46}
+.col .tick{height:20px;font-size:13px;color:var(--soft);white-space:nowrap;overflow:visible;display:flex;justify-content:center;padding-top:2px}
+#home td.where{max-width:0;width:45%;overflow:hidden;text-overflow:ellipsis}
+.newone{margin-left:10px;padding:0 7px;border:1px solid var(--lamp);border-radius:3px;color:var(--lamp);font-size:13px}
+.lead b{font:600 30px/1.1 var(--cond)}
+.homebands{display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:8px}
+ul.plain{list-style:none;margin:0;padding:0}
+.row2{display:flex;justify-content:space-between;gap:12px;width:100%;background:none;border:0;border-bottom:1px solid #234b57;padding:7px 0;text-align:left;cursor:pointer}
+.row2:hover{background:#183b46}
+.row2 b{font-weight:500}

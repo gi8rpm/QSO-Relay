@@ -291,5 +291,5 @@ const Psk = (() => {
     cv.onpointerleave = () => { hover = null; paint(); tip(); };
     cv.onwheel = (e) => { e.preventDefault(); v.own = true; Geo.wheel(cv, v, e); paint(); };
   }
-  return { mount, unmount, event, paint, setPopped: (p) => { popped = p; } };
+  return { colour, mount, unmount, event, paint, setPopped: (p) => { popped = p; } };
 })();

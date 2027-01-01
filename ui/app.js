@@ -4,11 +4,11 @@ const MODES = ['FT8', 'FT4', 'FST4', 'Q65', 'JT65', 'JT9', 'JT4', 'MSK144', 'JS8
 const SATMODES = [['SX', '13cm up, 3cm down'], ['VU', '2m up, 70cm down'], ['UV', '70cm up, 2m down'], ['LU', '23cm up, 70cm down'], ['LV', '23cm up, 2m down'], ['UU', '70cm up and down'], ['VV', '2m up and down'], ['A', '2m up, 10m down'], ['HU', '15m up, 70cm down'], ['AU', '10m up, 70cm down'], ['K', '15m up, 10m down'], ['T', '15m up, 2m down']];
 const SHORT = { qrz: 'QRZ', eqsl: 'eQSL', qrzcq: 'QRZCQ', clublog: 'Club Log', lotw: 'LoTW', hrdlog: 'HRDLog', hamqth: 'HamQTH', wavelog: 'Wavelog', qo100dx: 'QO-100 club' };
 const MARK = { sent: ['✓', 'Sent'], dup: ['=', 'Already there, nothing added'], pending: ['…', 'Waiting'], sending: ['…', 'Sending'], failed: ['✕', 'Not accepted'], skipped: ['–', 'Not sent'] };
-const TABS = [['log', 'Log'], ['map', 'Map'], ['psk', 'PSK Reporter'], ['stats', 'Stats'], ['setups', 'Satellites and transverters'], ['books', 'Logbooks'], ['settings', 'Settings']];
+const TABS = [['home', 'Home'], ['log', 'Log'], ['map', 'Map'], ['psk', 'PSK Reporter'], ['stats', 'Stats'], ['setups', 'Satellites and transverters'], ['books', 'Logbooks'], ['settings', 'Settings']];
 
 let S = null;
 const log = new Map();
-let tab = 'log';
+let tab = 'home';
 let selected = null; // QSO id
 let search = '';
 let setupId = null;
@@ -142,7 +142,7 @@ function drawTabs() {
     id === 'setups' ? ['Satellites', el('span', { class: 'long' }, ' and transverters')] : name, id === 'books' && Object.values(S.services).some((s) => s.enabled && s.paused) ? el('span', { class: 'bad' }, ' (check)') : null)), el('button', { class: 'btn look', onclick: () => call('openLookup', (S.radio && S.radio.dxCall) || '') }, 'Callsign lookup'), el('span', { class: 'credit' }, 'Made by GI8RPM'));
 }
 function go(id, newDraft = null) { tab = id; draft = newDraft; if (newDraft) setupId = null; drawTabs(); drawView(); }
-function drawView() { Psk.unmount(); ({ log: drawLog, map: drawMap, psk: () => Psk.mount($('#view'), false), stats: () => drawStats(), setups: drawSetups, books: drawBooks, settings: drawSettings })[tab](); }
+function drawView() { Psk.unmount(); ({ home: drawHome, log: drawLog, map: drawMap, psk: () => Psk.mount($('#view'), false), stats: () => drawStats(), setups: drawSetups, books: drawBooks, settings: drawSettings })[tab](); }
 
 /* ---- log ---- */
 const mark = (st) => { const [c, t] = MARK[st.state]; return el('span', { class: `mk ${st.state}`, title: st.msg ? `${t}: ${st.msg}` : t, role: 'img', 'aria-label': t }, c); };
@@ -691,6 +691,7 @@ async function getBook(everything) {
     }
   }
   if (tab === 'stats') drawStats();
+  if (tab === 'home') drawHome();
   drawFilters(); drawPanel(); drawRows(); drawMapBar(); drawGridInfo(); drawDxList(); paintMap();
 }
 function pickGrid(cv, e) {
@@ -759,10 +760,10 @@ function paintMap() {
 
 /* ---- updates ---- */
 let rowsQueued = false;
-function queueRows() { if (rowsQueued) return; rowsQueued = true; requestAnimationFrame(() => { rowsQueued = false; if (tab === 'log') { drawFilters(); drawRows(); drawDetails(false); } if (tab === 'map') { drawMapBar(); drawGridInfo(); drawDxList(); paintMap(); } if (tab === 'stats') drawStats(); }); }
+function queueRows() { if (rowsQueued) return; rowsQueued = true; requestAnimationFrame(() => { rowsQueued = false; if (tab === 'home') drawHome(); if (tab === 'log') { drawFilters(); drawRows(); drawDetails(false); } if (tab === 'map') { drawMapBar(); drawGridInfo(); drawDxList(); paintMap(); } if (tab === 'stats') drawStats(); }); }
 window.relay.on((kind, data) => {
   if (!S) return;
-  if (kind.startsWith('psk-')) { Psk.event(kind, data); return; }
+  if (kind.startsWith('psk-')) { Psk.event(kind, data); homeSpots(); return; }
   if (kind === 'state') {
     const before = JSON.stringify(Object.values(S.services).map((s) => [s.enabled, s.paused, s.waiting]));
     const active = S.settings.activeProfile;
@@ -797,5 +798,6 @@ window.relay.on((kind, data) => {
   U = await call('updates'); drawUpdate();
   drawPath(); if (S.qso) drawQso(); tickClock(); drawTabs(); drawView();
   Promise.all([500, 600].map((w) => document.fonts.load(`${w} 13px "Barlow Semi Condensed"`))).then(paintMap);
-  setInterval(async () => { S = (await call('init')).state; drawPath(); }, 20000); // notices when the radio program goes quiet
+  setInterval(async () => { S = (await call('init')).state; drawPath(); }, 20000);
+  setInterval(() => { if (tab === 'home') drawHome(); }, 60000); // the day moves on, and old reports drop out // notices when the radio program goes quiet
 })();

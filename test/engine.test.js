@@ -631,6 +631,7 @@ test('PSK Reporter: own callsign by itself, others when looked up, and back afte
   feed.spot(pskSpot(2, 'K1ABC', 'GI8RPM/P', { sl: 'FN42', rl: 'IO74', sa: 291, b: '70cm', rp: null, t: 5 }));
   feed.spot(pskSpot(3, 'K1ABC', 'DL1ABC')); // someone else's
   await h.until(() => (psk.spots.get('GI8RPM/P') || new Map()).size === 2);
+  const sum = psk.summary(); assert.deepEqual([sum.call, sum.state, sum.heardBy, sum.hears, sum.bands, sum.far.call], ['GI8RPM/P', 'live', 1, 1, [['20m', 1]], 'DL1ABC']); assert.ok(Math.abs(sum.far.km - 1230) < 60, String(sum.far.km));
   const [a, b] = psk.seen().spots;
   assert.deepEqual([a.tx, a.o, a.g, a.h, a.a, a.b, a.s], [true, 'DL1ABC', 'JN48cd', 'IO74ab', 230, '20m', -12]);
   assert.deepEqual([b.tx, b.o, b.g, b.a, b.b, b.s], [false, 'K1ABC', 'FN42', 291, '70cm', null]);
@@ -753,4 +754,37 @@ test('QRZ totals that never match ours do not cause a full download each time', 
   b.asks = []; b.sent = 0;
   assert.equal((await r.e.downloadBook()).changed, 0); assert.deepEqual([b.asks.length, b.sent], [3, 0]);
   b.put(1001); assert.equal((await r.e.downloadBook()).added, 1);
+});
+
+test('windows go back to where they were', async () => {
+  const place = require('../src/place');
+  const one = { workArea: { x: 0, y: 0, width: 1920, height: 1040 } }; const two = { workArea: { x: -1600, y: 0, width: 1600, height: 860 } };
+  let screens = [one, two]; let clock = 0; let saved = null;
+  const over = (r, a) => Math.max(0, Math.min(r.x + r.width, a.x + a.width) - Math.max(r.x, a.x)) * Math.max(0, Math.min(r.y + r.height, a.y + a.height) - Math.max(r.y, a.y));
+  const screen = { getDisplayMatching: (r) => [...screens].sort((p, q) => over(r, q.workArea) - over(r, p.workArea))[0] };
+  const mem = { screen, load: () => saved, save: (x) => { saved = x; }, now: () => clock, wait: 5 };
+  const EventEmitter = require('node:events');
+  const open = (wrongFirst) => { // wrongFirst: a screen with other scaling, where the size comes out wrong at first
+    const w = new EventEmitter(); const o = place.options({ width: 1200, height: 780 }, mem.load, screen);
+    w.b = { x: 360, y: 130, ...o }; if (wrongFirst) w.b.width += 300; w.st = '';
+    Object.assign(w, { getBounds: () => ({ ...w.b }), getNormalBounds: () => ({ ...(w.normal || w.b) }), setBounds: (b) => { w.b = { ...w.b, ...b }; w.emit('move'); }, isDestroyed: () => false, isMinimized: () => w.st === 'min', isMaximized: () => w.st === 'max', isFullScreen: () => false, maximize: () => { w.normal = w.b; w.st = 'max'; w.emit('maximize'); } });
+    place.keep(w, mem); w.emit('show'); clock += 5000; return w;
+  };
+  const shut = (w) => { w.emit('close'); };
+  let w = open(); shut(w); assert.equal(saved, null); // never moved, nothing to remember
+  w = open(); w.setBounds({ x: -1500, y: 40, width: 1000, height: 700 }); shut(w); // second screen, closed straight after
+  assert.deepEqual(saved, { x: -1500, y: 40, width: 1000, height: 700, max: false });
+  for (let i = 0; i < 5; i++) { w = open(i % 2); assert.deepEqual(w.b, { x: -1500, y: 40, width: 1000, height: 700 }); shut(w); } // no creeping
+  // snapped to the left half: where it is, not where it was before
+  w = open(); w.normal = { ...w.b }; w.setBounds({ x: -7, y: 0, width: 974, height: 1047 }); await h.sleep(20); assert.equal(saved.x, -7);
+  w = open(); assert.deepEqual(w.b, { x: -7, y: 0, width: 974, height: 1047 });
+  // minimised windows report a place far off the screen
+  w.st = 'min'; w.setBounds({ x: -32000, y: -32000 }); shut(w); assert.equal(saved.x, -7);
+  // maximised, and the place it goes back to
+  w = open(); w.maximize(); shut(w); assert.deepEqual([saved.max, saved.width], [true, 974]); w = open(); assert.equal(w.st, 'max'); assert.equal(w.normal.width, 974);
+  // the second screen is unplugged for a while, then comes back
+  saved = { x: -1500, y: 40, width: 1000, height: 700, max: false }; screens = [one];
+  w = open(); assert.deepEqual(w.b, { x: 360, y: 130, width: 1000, height: 700 }); shut(w);
+  screens = [one, two]; w = open(); assert.equal(w.b.x, -1500);
+  for (const bad of [{}, { x: 'a', y: 1, width: 1, height: 1 }]) { saved = bad; w = open(); assert.equal(w.b.width, 1200); }
 });

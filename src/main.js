@@ -3,6 +3,7 @@ const path = require('node:path');
 const { app, protocol, BrowserWindow, ipcMain, Menu, Tray, dialog, safeStorage, shell, net, nativeImage, screen } = require('electron');
 const { Engine } = require('./engine');
 const { Updater } = require('./updater');
+const place = require('./place');
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'osm', privileges: { standard: true, secure: true } }]); // map pictures, see mapTiles()
 app.setAppUserModelId('com.qsorelay.app');
@@ -37,11 +38,17 @@ function run() {
   const lock = (w) => { w.webContents.setWindowOpenHandler(() => ({ action: 'deny' })); w.webContents.on('will-navigate', (e) => e.preventDefault()); };
   const show = () => { if (!win || win.isDestroyed()) createWindow(); else { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } };
 
+  // Where each window was last time is kept in the settings: winBounds, lookupBounds and pskBounds.
+  const memory = (name) => ({ screen, load: () => engine.settings[name], save: (at) => { engine.settings[name] = at; engine.saveSettingsFile(); } });
+  const placed = (name, usual) => place.options(usual, memory(name).load, screen);
+
   function createWindow(hidden) {
     win = new BrowserWindow({
-      width: 1200, height: 780, minWidth: 940, minHeight: 600, show: !hidden, icon, title: 'QSO Relay', backgroundColor: '#12313a', autoHideMenuBar: true,
+      ...placed('winBounds', { width: 1200, height: 780 }), minWidth: 940, minHeight: 600, show: false, icon, title: 'QSO Relay', backgroundColor: '#12313a', autoHideMenuBar: true,
       webPreferences: web(),
     });
+    place.keep(win, memory('winBounds'));
+    if (!hidden) win.show();
     win.loadFile(path.join(__dirname, '..', 'ui', 'index.html'));
     lock(win);
     win.on('close', (e) => { if (!quitting && engine.settings.tray) { e.preventDefault(); win.hide(); } });
@@ -58,37 +65,23 @@ function run() {
       return;
     }
     const s = engine.settings;
-    let at = s.lookupBounds;
-    if (at) { // the screen it was on may be unplugged
-      const a = screen.getDisplayMatching(at).workArea;
-      if (at.x + 80 > a.x + a.width || at.x + at.width < a.x + 80 || at.y < a.y || at.y + 60 > a.y + a.height) at = null;
-    }
-    lookWin = new BrowserWindow({ width: 440, height: 720, ...(at || {}), minWidth: 380, minHeight: 420, show: false, icon, title: 'Callsign lookup', backgroundColor: '#12313a', autoHideMenuBar: true, alwaysOnTop: !!s.lookupTop, webPreferences: web() });
+    lookWin = new BrowserWindow({ ...placed('lookupBounds', { width: 440, height: 720 }), minWidth: 380, minHeight: 420, show: false, icon, title: 'Callsign lookup', backgroundColor: '#12313a', autoHideMenuBar: true, alwaysOnTop: !!s.lookupTop, webPreferences: web() });
     const w = lookWin;
+    place.keep(w, memory('lookupBounds'));
     lock(w);
     w.loadFile(path.join(__dirname, '..', 'ui', 'lookup.html'));
     w.once('ready-to-show', () => { if (dev.noShow) return; if (byItself) w.showInactive(); else w.show(); });
-    let later = null;
-    const remember = () => { clearTimeout(later); if (!w.isDestroyed()) { engine.settings.lookupBounds = w.getNormalBounds(); engine.saveSettingsFile(); } };
-    for (const ev of ['move', 'resize']) w.on(ev, () => { clearTimeout(later); later = setTimeout(remember, 600); });
-    w.on('close', remember);
     w.on('closed', () => { if (lookWin === w) lookWin = null; });
   }
 
-  // Where a pop-out was last time, unless that screen has been unplugged.
-  function spot(at) {
-    if (!at) return {};
-    const a = screen.getDisplayMatching(at).workArea;
-    return at.x + 80 > a.x + a.width || at.x + at.width < a.x + 80 || at.y < a.y || at.y + 60 > a.y + a.height ? {} : at;
-  }
   function openPsk() {
     if (pskWin && !pskWin.isDestroyed()) { if (pskWin.isMinimized()) pskWin.restore(); pskWin.show(); pskWin.focus(); return; }
-    const w = new BrowserWindow({ width: 1100, height: 720, ...spot(engine.settings.pskBounds), minWidth: 460, minHeight: 340, show: false, icon, title: 'PSK Reporter', backgroundColor: '#12313a', autoHideMenuBar: true, webPreferences: web() });
+    const w = new BrowserWindow({ ...placed('pskBounds', { width: 1100, height: 720 }), minWidth: 460, minHeight: 340, show: false, icon, title: 'PSK Reporter', backgroundColor: '#12313a', autoHideMenuBar: true, webPreferences: web() });
     pskWin = w;
+    place.keep(w, memory('pskBounds'));
     lock(w);
     w.loadFile(path.join(__dirname, '..', 'ui', 'psk.html'));
     w.once('ready-to-show', () => { if (!dev.noShow) w.show(); });
-    w.on('close', () => { engine.settings.pskBounds = w.getNormalBounds(); engine.saveSettingsFile(); });
     w.on('closed', () => { if (pskWin === w) pskWin = null; post('psk-window', false); });
     post('psk-window', true);
   }
@@ -126,6 +119,7 @@ function run() {
     updateNow: () => updates.download(),
     openLookup: (call) => openLookup(String(call || '').toUpperCase(), false),
     pskStart: () => ({ ...engine.psk.seen(), auto: !!engine.settings.pskAuto, popped: !!(pskWin && !pskWin.isDestroyed()) }),
+    pskSummary: () => engine.psk.summary(),
     pskPopped: () => !!(pskWin && !pskWin.isDestroyed()),
     pskSeen: () => { engine.psk.seen(); },
     pskWatch: (call) => engine.psk.watch(call),

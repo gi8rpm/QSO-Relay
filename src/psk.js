@@ -51,6 +51,13 @@ class Reader {
 }
 
 const GRID = /^[A-R]{2}\d{2}([A-X]{2}(\d{2})?)?/i;
+// Distance between two locators, from the middle of each.
+function km(a, b) {
+  const at = (g) => { const u = g.toUpperCase(); const c = (i) => u.charCodeAt(i) - 65; const fine = u.length >= 6;
+    return [(c(1) * 10 - 90 + Number(u[3]) + (fine ? c(5) / 24 + 1 / 48 : 0.5)), (c(0) * 20 - 180 + Number(u[2]) * 2 + (fine ? c(4) / 12 + 1 / 24 : 1))].map((x) => (x * Math.PI) / 180); };
+  const [p, x] = at(a); const [q, y] = at(b);
+  return Math.round(Math.acos(Math.max(-1, Math.min(1, Math.sin(p) * Math.sin(q) + Math.cos(p) * Math.cos(q) * Math.cos(x - y)))) * 6371);
+}
 // One report in short form, as seen from the callsign being watched. tx: the other station heard it.
 function toSpot(j, call, now = Date.now()) {
   const up = (v) => String(v || '').toUpperCase().slice(0, 16);
@@ -86,6 +93,22 @@ class Psk extends EventEmitter {
   view() { return { call: this.call, own: cleanCall(this.own()), state: this.state, error: this.error, blocked: !this.everLive && this.tries > 3 }; }
   // A window is showing the spots. Repeated every minute while it is open.
   seen() { this.seenAt = Date.now(); this.sync(); return { ...this.view(), spots: [...(this.spots.get(this.call) || new Map()).values()] }; }
+  // The last hour for the user's own callsign, for the Home tab. It asks the feed for nothing.
+  summary(mins = 60) {
+    const call = cleanCall(this.own());
+    const from = Date.now() - mins * 60000;
+    const tx = new Set(); const rx = new Set(); const bands = new Map(); let far = null;
+    for (const s of (this.spots.get(call) || new Map()).values()) {
+      if (s.t < from) continue;
+      (s.tx ? tx : rx).add(s.o);
+      if (!s.tx) continue;
+      if (!bands.has(s.b)) bands.set(s.b, new Set());
+      bands.get(s.b).add(s.o);
+      const d = s.h ? km(s.h, s.g) : 0;
+      if (d && (!far || d > far.km)) far = { call: s.o, km: d };
+    }
+    return { call, state: this.state, heardBy: tx.size, hears: rx.size, far, bands: [...bands].map(([b, x]) => [b, x.size]).sort((a, b) => b[1] - a[1]) };
+  }
   watch(text) {
     const c = cleanCall(text);
     if (text && !c) return { error: 'That does not look like a callsign. Use letters, numbers and / only.' };

@@ -25,7 +25,7 @@ const DEFAULTS = {
   forward: '', forwardHoldQsos: true, timeOn: 'start', holdSeconds: 0, autoSend: true,
   activeProfile: '', tray: false, startup: false, profiles: null, services: {}, filters: [],
   lookupUser: '', lookupPass: '', lookupAuto: true, lookupTop: true, lookupBounds: null,
-  updateCheck: true, updateRepo: '', pskAuto: true, pskBounds: null,
+  updateCheck: true, updateRepo: '', pskAuto: true, pskBounds: null, winBounds: null,
 };
 const EDITABLE = ['CALL', 'GRIDSQUARE', 'QSO_DATE', 'TIME_ON', 'QSO_DATE_OFF', 'TIME_OFF', 'BAND', 'FREQ', 'BAND_RX', 'FREQ_RX',
   'MODE', 'SUBMODE', 'RST_SENT', 'RST_RCVD', 'PROP_MODE', 'SAT_NAME', 'SAT_MODE', 'COMMENT', 'NAME'];
